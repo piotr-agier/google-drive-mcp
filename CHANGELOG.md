@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.14.0](https://github.com/piotr-agier/google-drive-mcp/compare/v2.13.0...v2.14.0) (2026-11-29)
+
 ### Added
 
 - **accounts:** with more than one account connected, a successful write reply ends with a text block of its own, `[acting as <email> (<alias>)]`, naming the account the call was routed to. An account whose email could not be read yet shows `[acting as <alias>]`. Reads, errors and admin tools are left alone, and so is every reply when only one account is connected, including service-account and external-token modes ([#214](https://github.com/piotr-agier/google-drive-mcp/issues/214))

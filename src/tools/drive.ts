@@ -16,7 +16,8 @@ import { downloadDriveFile, GOOGLE_WORKSPACE_EXPORT_FORMATS } from '../download-
 import { getSecureTokenPath } from '../auth/utils.js';
 import { SCOPE_ALIASES, SCOPE_PRESETS, resolveOAuthScopes, splitScopes } from '../auth/scopes.js';
 import { getActiveAuthMode, describeBypassedTokens, allAuthModeOverrideEnvVars, type ActiveAuthMode } from '../auth/externalAuth.js';
-import { getEffectiveIdentity } from '../auth/identity.js';
+import { getEffectiveIdentity, type EffectiveIdentity } from '../auth/identity.js';
+import { requestsProbeScope, runApiProbe, type ApiProbeResult } from './apiProbe.js';
 import { withRetry, UPLOAD_TIMEOUT_MS } from '../utils/retry.js';
 
 // ---------------------------------------------------------------------------
@@ -251,6 +252,10 @@ const RestoreRevisionSchema = z.object({
   confirm: z.boolean().optional().default(false),
 });
 
+const AuthGetStatusSchema = z.object({
+  checkApis: z.boolean().optional(),
+});
+
 const AuthTestFileAccessSchema = z.object({
   fileId: z.string().optional(),
 });
@@ -356,6 +361,67 @@ export function computeAuthStatus(input: {
     : input.missingScopes.length > 0 ? 'scope_mismatch'
     : input.warningCount > 0 ? 'warning'
     : 'ok';
+}
+
+type ProbedApi = 'drive' | 'docs' | 'sheets' | 'slides' | 'calendar';
+
+const API_PROBE_LABELS: Record<ProbedApi, string> = {
+  drive: 'Google Drive',
+  docs: 'Google Docs',
+  sheets: 'Google Sheets',
+  slides: 'Google Slides',
+  calendar: 'Google Calendar',
+};
+
+/** An id no file or calendar has, so a probe reads nothing: an enabled API answers 404. */
+const API_PROBE_ID = 'mcp-api-probe-nonexistent';
+
+/**
+ * authGetStatus' `checkApis`, started together with the identity lookup it shares
+ * a call with. Docs, Sheets, Slides and Calendar each get one read-only request.
+ * Drive is read from the identity lookup, which is already a Drive call, and is
+ * probed on its own only when that lookup failed. An API whose scope was not
+ * requested is skipped. With no usable client nothing is sent, since the requests
+ * would reach Google with no credentials.
+ */
+async function probeApis(
+  ctx: ToolContext,
+  requestedScopes: string[],
+  drive: drive_v3.Drive | undefined,
+  identity: Promise<EffectiveIdentity>,
+): Promise<Record<ProbedApi, ApiProbeResult>> {
+  const auth = ctx.authClient;
+  if (!auth) {
+    const noClient = (): ApiProbeResult => ({
+      status: 'unknown',
+      message: "No authenticated client (no account, or the default account's client could not be built), so no API was probed.",
+    });
+    return { drive: noClient(), docs: noClient(), sheets: noClient(), slides: noClient(), calendar: noClient() };
+  }
+  const probe = (
+    api: 'docs' | 'sheets' | 'slides' | 'calendar',
+    request: (signal: AbortSignal) => Promise<unknown>,
+  ): Promise<ApiProbeResult> =>
+    requestsProbeScope(requestedScopes, api)
+      ? runApiProbe(request)
+      : Promise.resolve({
+          status: 'unknown',
+          message: `Not checked: no ${API_PROBE_LABELS[api].replace(/^Google /, '')} scope requested`,
+        });
+  const driveResult = identity.then((who): Promise<ApiProbeResult> | ApiProbeResult => {
+    if (!who.error) return { status: 'enabled' };
+    return drive
+      ? runApiProbe((signal) => drive.about.get({ fields: 'kind' }, { signal }))
+      : { status: 'unknown', message: 'No authenticated Drive client' };
+  });
+  const [driveStatus, docs, sheets, slides, calendar] = await Promise.all([
+    driveResult,
+    probe('docs', (signal) => ctx.google.docs({ version: 'v1', auth }).documents.get({ documentId: API_PROBE_ID, fields: 'documentId' }, { signal })),
+    probe('sheets', (signal) => ctx.google.sheets({ version: 'v4', auth }).spreadsheets.get({ spreadsheetId: API_PROBE_ID, fields: 'spreadsheetId' }, { signal })),
+    probe('slides', (signal) => ctx.google.slides({ version: 'v1', auth }).presentations.get({ presentationId: API_PROBE_ID, fields: 'presentationId' }, { signal })),
+    probe('calendar', (signal) => ctx.getCalendar().calendars.get({ calendarId: API_PROBE_ID, fields: 'id' }, { signal })),
+  ]);
+  return { drive: driveStatus, docs, sheets, slides, calendar };
 }
 
 // ---------------------------------------------------------------------------
@@ -697,7 +763,12 @@ export const toolDefinitions: ToolDefinition[] = [
   {
     name: "authGetStatus",
     description: "Show authentication/token status and scope diagnostics",
-    inputSchema: { type: "object", properties: {} }
+    inputSchema: {
+      type: "object",
+      properties: {
+        checkApis: { type: "boolean", description: "Also check whether the Drive, Docs, Sheets, Slides and Calendar APIs are enabled for the Google Cloud project behind the current credentials. Docs, Sheets, Slides and Calendar get one read-only request each (up to four extra API calls); Drive is read from the identity lookup. An API whose scope was not requested is skipped. Each is reported as enabled, disabled (with the URL to enable it) or unknown. Default false" }
+      }
+    }
   },
   {
     name: "authListScopes",
@@ -2335,6 +2406,9 @@ export async function handleTool(
     }
 
     case "authGetStatus": {
+      const validation = AuthGetStatusSchema.safeParse(args ?? {});
+      if (!validation.success) return errorResponse(validation.error.errors[0].message);
+      const { checkApis = false } = validation.data;
       const tokenPath = getSecureTokenPath();
       const tokenFileExists = existsSync(tokenPath);
       let scopeStatus: ReturnType<typeof resolveScopeStatus>;
@@ -2374,7 +2448,9 @@ export async function handleTool(
       } catch {
         drive = undefined;
       }
-      const identity = await getEffectiveIdentity(drive);
+      const identityLookup = getEffectiveIdentity(drive);
+      const apisLookup = checkApis ? probeApis(ctx, requestedScopes, drive, identityLookup) : undefined;
+      const [identity, apis] = await Promise.all([identityLookup, apisLookup]);
 
       const warnings: string[] = [];
       if (authMode !== 'oauth') {
@@ -2385,6 +2461,11 @@ export async function handleTool(
         warnings.push(`Could not resolve the acting Google account via about.get: ${identity.error}`);
       } else if (!identity.emailAddress) {
         warnings.push('The acting Google account has no email — this is often an empty or misconfigured service account.');
+      }
+      for (const [api, result] of Object.entries(apis ?? {})) {
+        if (result.status !== 'disabled') continue;
+        const where = result.activationUrl ? `Enable it at ${result.activationUrl}` : `Google said: ${result.message}`;
+        warnings.push(`The ${API_PROBE_LABELS[api as ProbedApi]} API is disabled for the Google Cloud project behind the current credentials. ${where}`);
       }
 
       const payload = {
@@ -2400,6 +2481,7 @@ export async function handleTool(
         requestedScopes,
         grantedScopes,
         missingScopes,
+        ...(apis ? { apis } : {}),
         warnings,
       };
 
@@ -2417,7 +2499,10 @@ export async function handleTool(
         ? `identity=UNRESOLVED (${identity.error})`
         : `identity=${identity.emailAddress || '(no email)'}`;
 
-      let text = `Auth status (${status}):\n${JSON.stringify(payload, null, 2)}\n\nSummary: mode=${authMode}, ${identityLine}, token file ${tokenFileExists ? 'found' : 'missing'}, missing scopes=${missingScopes.length}.`;
+      const apisLine = apis
+        ? `, APIs: ${Object.entries(apis).map(([api, r]) => `${api} ${r.status}`).join(', ')}`
+        : '';
+      let text = `Auth status (${status}):\n${JSON.stringify(payload, null, 2)}\n\nSummary: mode=${authMode}, ${identityLine}, token file ${tokenFileExists ? 'found' : 'missing'}, missing scopes=${missingScopes.length}${apisLine}.`;
       if (warnings.length > 0) {
         text += `\n\n⚠ ${warnings.join('\n⚠ ')}`;
       }

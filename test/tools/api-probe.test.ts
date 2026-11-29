@@ -10,11 +10,10 @@ import { apiErrorFixture as fixture, gaxiosErrorFor } from '../helpers/gaxios-er
 //
 // Fixtures are in test/fixtures/api-errors/, with project ids and numbers replaced by
 // placeholders:
-// - service-disabled-errorinfo.json: the current disabled-API shape. SERVICE_DISABLED
-//   in a google.rpc.ErrorInfo with metadata.activationUrl, plus accessNotConfigured in
-//   errors[]. The body is from a Google API that is not a Workspace one (Gemini for
-//   Google Cloud), copied from a public report. No body in this shape from a Workspace
-//   API has been captured yet.
+// - service-disabled-errorinfo.json: Slides API, the current shape. SERVICE_DISABLED
+//   in a google.rpc.ErrorInfo with metadata.activationUrl, plus a LocalizedMessage and
+//   a Help link, and no errors[]. Captured live from presentations.get against a project
+//   with the Slides API off.
 // - service-disabled-legacy.json: Sheets API, the older shape. No reason code anywhere,
 //   only the message and a google.rpc.Help link. Copied from a public report.
 // - insufficient-permission.json: a 403 for a missing scope, which is not a disabled
@@ -22,7 +21,7 @@ import { apiErrorFixture as fixture, gaxiosErrorFor } from '../helpers/gaxios-er
 // - not-found.json: Docs documents.get on a nonexistent id, captured live.
 
 test('current ErrorInfo shape is disabled, with the activation URL from ErrorInfo metadata', async () => {
-  const url = 'https://console.developers.google.com/apis/api/cloudaicompanion.googleapis.com/overview?project=example-project';
+  const url = 'https://console.developers.google.com/apis/api/slides.googleapis.com/overview?project=example-project';
   const body = fixture('service-disabled-errorinfo.json');
   const asSent = classifyApiProbeError(await gaxiosErrorFor(403, body));
   assert.equal(asSent.status, 'disabled');
@@ -33,7 +32,6 @@ test('current ErrorInfo shape is disabled, with the activation URL from ErrorInf
   // still disabled, and the URL still comes from the ErrorInfo.
   const parsed = JSON.parse(body);
   delete parsed.error.message;
-  for (const e of parsed.error.errors) delete e.message;
   parsed.error.details = parsed.error.details.filter((d: { '@type': string }) => d['@type'].endsWith('ErrorInfo'));
   const reasonsOnly = classifyApiProbeError(await gaxiosErrorFor(403, JSON.stringify(parsed)));
   assert.equal(reasonsOnly.status, 'disabled');

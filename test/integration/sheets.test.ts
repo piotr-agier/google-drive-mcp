@@ -571,16 +571,16 @@ describe('Sheets tools', () => {
       assert.deepEqual(req.insertDimension, { range: { sheetId: 3, dimension: 'COLUMNS', startIndex: 0, endIndex: 1 }, inheritFromBefore: false });
     });
 
-    it('insertSheetDimension rejects inheritFromBefore at index 0 and a reversed range', async () => {
+    it('insertSheetDimension rejects inheritFromBefore at index 0 and an empty range', async () => {
       const at0 = await callTool(ctx.client, 'insertSheetDimension', {
         spreadsheetId: 'sheet-1', sheetId: 0, dimension: 'ROWS', startIndex: 0, endIndex: 2, inheritFromBefore: true,
       });
       assert.equal(at0.isError, true);
       assert.ok(at0.content[0].text!.includes('nothing before it'));
-      const reversed = await callTool(ctx.client, 'insertSheetDimension', {
+      const empty = await callTool(ctx.client, 'insertSheetDimension', {
         spreadsheetId: 'sheet-1', sheetId: 0, dimension: 'ROWS', startIndex: 4, endIndex: 4,
       });
-      assert.equal(reversed.isError, true);
+      assert.equal(empty.isError, true);
       assert.equal(ctx.mocks.sheets.tracker.getCalls('spreadsheets.batchUpdate').length, 0);
     });
 

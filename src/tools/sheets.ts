@@ -943,7 +943,7 @@ export const toolDefinitions: ToolDefinition[] = [
   },
   {
     name: "insertSheetDimension",
-    description: "Insert empty rows or columns at a position in a sheet (one spreadsheets.batchUpdate); what is there now moves down (rows) or right (columns), and formulas referring to it follow. Indices are 0-based and the interval is half-open [startIndex, endIndex): to insert 3 rows before row 5 (0-based; the 6th row), pass startIndex: 5, endIndex: 8. To add rows at the end instead, appendSpreadsheetRows is simpler. Fill the new cells afterwards with updateGoogleSheet / batchUpdateGoogleSheetValues.",
+    description: "Insert empty rows or columns at a position in a sheet (one spreadsheets.batchUpdate); what is there now moves down (rows) or right (columns), and formulas referring to it follow. Indices are 0-based and the interval is half-open [startIndex, endIndex): to insert 3 rows before row 5 (0-based; the 6th row), pass startIndex: 5, endIndex: 8. When inserting directly below a header row, pass inheritFromBefore: false so the new rows take the formatting of the data row after them. To add rows at the end instead, appendSpreadsheetRows is simpler. Fill the new cells afterwards with updateGoogleSheet / batchUpdateGoogleSheetValues.",
     inputSchema: {
       type: "object",
       properties: {

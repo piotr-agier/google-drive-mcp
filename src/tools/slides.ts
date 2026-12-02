@@ -5,7 +5,7 @@ import type { ToolDefinition, ToolResult, ToolContext } from '../types.js';
 import { errorResponse } from '../types.js';
 import { uploadImageToDrive, deleteDriveFile } from '../utils/driveImageUpload.js';
 import { withRetry } from '../utils/retry.js';
-import { describeGoogleError, isGoogleRefusal } from '../utils/googleError.js';
+import { describeCreateFailure, describeGoogleError } from '../utils/googleError.js';
 import { countOccurrences, diagnoseZeroMatch } from './findDiagnostics.js';
 
 // ---------------------------------------------------------------------------
@@ -817,11 +817,8 @@ export async function handleTool(
         );
         presentationId = file.data.id || undefined;
       } catch (createError: unknown) {
-        const reason = describeGoogleError(createError);
-        ctx.log('createGoogleSlides: Drive files.create failed', { reason });
-        return errorResponse(isGoogleRefusal(createError)
-          ? `Google Slides creation failed; Google refused the request, so no file was created.\nReason: ${reason}`
-          : `Google Slides creation failed; the creation outcome is uncertain. Check the destination before retrying.\nReason: ${reason}`);
+        ctx.log('createGoogleSlides: Drive files.create failed', { reason: describeGoogleError(createError) });
+        return errorResponse(describeCreateFailure('Google Slides', createError));
       }
       if (!presentationId) {
         return errorResponse('Google Slides creation returned no file ID. Check the destination before retrying; initialization was not attempted.');

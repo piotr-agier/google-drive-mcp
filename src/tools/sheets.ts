@@ -12,7 +12,7 @@ import {
   padToDeclaredRange, projectResponseValue, type CanonicalBlock, type Hazard, type PreImageRange,
 } from './sheetGuard.js';
 import { withRetry } from '../utils/retry.js';
-import { describeGoogleError, isGoogleRefusal } from '../utils/googleError.js';
+import { describeCreateFailure, describeGoogleError } from '../utils/googleError.js';
 
 // ---------------------------------------------------------------------------
 // Zod Schemas
@@ -1088,11 +1088,8 @@ export async function handleTool(
         );
         spreadsheetId = file.data.id || undefined;
       } catch (createError: unknown) {
-        const reason = describeGoogleError(createError);
-        ctx.log('createGoogleSheet: Drive files.create failed', { reason });
-        return errorResponse(isGoogleRefusal(createError)
-          ? `Google Sheet creation failed; Google refused the request, so no file was created.\nReason: ${reason}`
-          : `Google Sheet creation failed; the creation outcome is uncertain. Check the destination before retrying.\nReason: ${reason}`);
+        ctx.log('createGoogleSheet: Drive files.create failed', { reason: describeGoogleError(createError) });
+        return errorResponse(describeCreateFailure('Google Sheet', createError));
       }
       if (!spreadsheetId) {
         return errorResponse('Google Sheet creation returned no file ID. Check the destination before retrying; initialization was not attempted.');

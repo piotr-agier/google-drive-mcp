@@ -7,6 +7,7 @@ import { escapeDriveQuery, isTextMime, ALL_DRIVES_LIST_PARAMS, DRIVE_ORDER_BY_VA
 import { downloadTextContent, writeTextContent } from './text-content.js';
 import { uploadImageToDrive } from '../utils/driveImageUpload.js';
 import { withRetry, UPLOAD_TIMEOUT_MS } from '../utils/retry.js';
+import { describeCreateFailure, describeGoogleError } from '../utils/googleError.js';
 import { getResponseHeader } from '../utils/streams.js';
 import { describeRangeStyles, paragraphMetaBits, rgbColorToHex, summarizeDocumentStyles, type StyleSummarySegment } from './styleProjection.js';
 import { collectDocPlainText, countOccurrences, diagnoseZeroMatch, findOccurrenceRanges, buildMultilineReplaceRequests } from './findDiagnostics.js';
@@ -3033,16 +3034,15 @@ export async function handleTool(toolName: string, args: Record<string, unknown>
           'drive.files.create(googleDoc)',
           ctx.log
         );
-      } catch (createError: any) {
-        ctx.log('Drive files.create error details:', {
-          message: createError.message,
-          code: createError.code,
-          errors: createError.errors,
-          status: createError.status
-        });
-        throw createError;
+      } catch (createError: unknown) {
+        ctx.log('createGoogleDoc: Drive files.create failed', { reason: describeGoogleError(createError) });
+        return errorResponse(describeCreateFailure('Google Doc', createError));
       }
       const doc = docResponse.data;
+      const documentId = doc.id;
+      if (!documentId) {
+        return errorResponse('Google Doc creation returned no file ID. Check the destination before retrying; content insertion was not attempted.');
+      }
 
       const docs = ctx.google.docs({ version: 'v1', auth: ctx.authClient });
 
@@ -3050,7 +3050,7 @@ export async function handleTool(toolName: string, args: Record<string, unknown>
         await withRetry(
           (signal) => docs.documents.batchUpdate(
             {
-              documentId: doc.id!,
+              documentId,
               requestBody: {
                 requests: [
                   {
@@ -3074,13 +3074,15 @@ export async function handleTool(toolName: string, args: Record<string, unknown>
             },
             { signal }
           ),
-          ctx.runtimeConfig,
-          `createGoogleDoc.batchUpdate(${a.name})`,
+          // A write, so one attempt like every other write: a retry after a
+          // failure the server had already applied would insert the text twice.
+          { ...ctx.runtimeConfig, retryMax: 0 },
+          'docs.documents.batchUpdate(createGoogleDoc)',
           ctx.log
         );
-      } catch (batchErr: any) {
-        ctx.log('batchUpdate failed after retries; doc created without content:', batchErr);
-        const reason = String(batchErr?.message ?? 'unknown error').split('\n')[0].slice(0, 200);
+      } catch (batchErr: unknown) {
+        const reason = describeGoogleError(batchErr);
+        ctx.log('createGoogleDoc: content insertion failed; doc created without content', { documentId, reason });
         return {
           content: [{
             type: "text",
@@ -3141,17 +3143,15 @@ export async function handleTool(toolName: string, args: Record<string, unknown>
           'drive.files.create(docFromHtml)',
           ctx.log
         );
-      } catch (createError: any) {
-        ctx.log('Drive files.create (HTML) error details:', {
-          message: createError.message,
-          code: createError.code,
-          errors: createError.errors,
-          status: createError.status
-        });
-        throw createError;
+      } catch (createError: unknown) {
+        ctx.log('createDocFromHTML: Drive files.create failed', { reason: describeGoogleError(createError) });
+        return errorResponse(describeCreateFailure('Google Doc', createError));
       }
 
       const newDoc = fileResponse.data;
+      if (!newDoc.id) {
+        return errorResponse('Google Doc creation returned no file ID. Check the destination before retrying.');
+      }
       return {
         content: [{ type: "text", text: `Created Google Doc from HTML: ${newDoc.name}\nID: ${newDoc.id}\nLink: ${newDoc.webViewLink}` }],
         isError: false

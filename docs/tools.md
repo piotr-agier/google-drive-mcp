@@ -179,11 +179,13 @@ different identifiers; neither is accepted as a lock.
   - `name`: Document name
   - `content`: Document content
   - `parentFolderId`: Parent folder ID (optional)
+  - Creation and content insertion are each attempted once. If content insertion fails, the error gives the new document's ID and link, a `Reason:` line, and how to retry with `updateGoogleDoc`. If Google refuses the create (any 4xx), nothing was created. If the create times out, fails in transit, fails with a 5xx or returns no ID, check the destination before retrying, since a file may already exist.
 
 - **createDocFromHTML** - Create a Google Doc from HTML with styles, lists, tables, links, and inline images
   - `name`: Document name
   - `html`: HTML content
   - `parentFolderId`: Parent folder ID (optional)
+  - The upload is attempted once. A failure ends with a `Reason:` line. If Google refuses it (any 4xx), nothing was created. Otherwise check the destination before retrying.
 
 - **updateGoogleDoc** - Replace all content in a Google Doc. The replacement is one atomic batchUpdate, so a failure leaves the document unchanged rather than wiped. Accepts [`ifRevisionId`](#ifrevisionid)
   - `documentId`: Document ID

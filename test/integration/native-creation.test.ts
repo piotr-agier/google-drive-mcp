@@ -21,6 +21,10 @@ const providerFailure = () => Object.assign(new Error('The service is currently 
 });
 const PROVIDER_REASON = 'Reason: HTTP 503 UNAVAILABLE (backendError): The service is currently unavailable.';
 
+/** Calls to any editor API (Docs, Sheets, Slides): none may follow a failed or ID-less create. */
+const editorCalls = (ctx: TestContext) =>
+  ctx.mocks.docs.tracker.calls.length + ctx.mocks.sheets.tracker.calls.length + ctx.mocks.slides.tracker.calls.length;
+
 /** The reply names Google's status, reason and message, and nothing from the request. */
 function assertSafeReason(text: string, reason = PROVIDER_REASON) {
   assert.ok(text.includes(reason), text);
@@ -33,15 +37,18 @@ describe('Native Workspace creation in the destination', () => {
   before(async () => { ctx = await setupTestServer(); });
   after(async () => { await ctx.cleanup(); });
   beforeEach(() => {
-    for (const mock of [ctx.mocks.drive, ctx.mocks.sheets, ctx.mocks.slides]) mock.tracker.reset();
+    for (const mock of [ctx.mocks.drive, ctx.mocks.docs, ctx.mocks.sheets, ctx.mocks.slides]) mock.tracker.reset();
     for (const stub of [
       ctx.mocks.drive.service.files.list, ctx.mocks.drive.service.files.create,
+      ctx.mocks.docs.service.documents.batchUpdate,
       ctx.mocks.sheets.service.spreadsheets.get, ctx.mocks.sheets.service.spreadsheets.batchUpdate,
       ctx.mocks.sheets.service.spreadsheets.values.update,
       ctx.mocks.slides.service.presentations.get, ctx.mocks.slides.service.presentations.batchUpdate,
       ctx.mocks.slides.service.presentations.pages.get,
     ]) stub._resetImpl();
-    ctx.mocks.drive.service.files.create._setImpl(async () => ({ data: { id: 'native-file' } }));
+    ctx.mocks.drive.service.files.create._setImpl(async (request) => ({ data: {
+      id: 'native-file', name: request.requestBody.name, webViewLink: 'https://docs.google.com/document/d/native-file/edit',
+    } }));
     // Reproduce an account that can create in the destination, but cannot
     // create in personal Drive through the editor API.
     ctx.mocks.sheets.service.spreadsheets.create._setImpl(async () => {
@@ -59,6 +66,8 @@ describe('Native Workspace creation in the destination', () => {
   const cases = [
     { tool: 'createGoogleSheet', mime: 'application/vnd.google-apps.spreadsheet', args: { data: [['A', 'B']] } },
     { tool: 'createGoogleSlides', mime: 'application/vnd.google-apps.presentation', args: { slides: [{ title: 'Title', content: 'Body' }] } },
+    { tool: 'createGoogleDoc', mime: 'application/vnd.google-apps.document', args: { content: 'Hello' } },
+    { tool: 'createDocFromHTML', mime: 'application/vnd.google-apps.document', args: { html: '<p>Hello</p>' } },
   ];
 
   for (const { tool, mime, args } of cases) {
@@ -105,7 +114,7 @@ describe('Native Workspace creation in the destination', () => {
         assert.match(result.content[0].text!, /already exists/);
         assert.match(result.content[0].text!, /existing-file/);
         assert.equal(ctx.mocks.drive.tracker.getCalls('files.create').length, 0);
-        assert.equal(ctx.mocks.sheets.tracker.calls.length + ctx.mocks.slides.tracker.calls.length, 0);
+        assert.equal(editorCalls(ctx), 0);
       });
 
       it('stops before editor operations when Drive returns no ID', async () => {
@@ -114,7 +123,7 @@ describe('Native Workspace creation in the destination', () => {
         assert.equal(result.isError, true);
         assert.match(result.content[0].text!, /no file ID/i);
         assert.equal(ctx.mocks.drive.tracker.getCalls('files.create').length, 1);
-        assert.equal(ctx.mocks.sheets.tracker.calls.length + ctx.mocks.slides.tracker.calls.length, 0);
+        assert.equal(editorCalls(ctx), 0);
       });
 
       it('never retries an ambiguous (5xx) create and reports its reason, not the request', async () => {
@@ -131,7 +140,7 @@ describe('Native Workspace creation in the destination', () => {
         assert.match(result.content[0].text!, /Check the destination before retrying/);
         assertSafeReason(result.content[0].text!);
         assert.equal(ctx.mocks.drive.tracker.getCalls('files.create').length, 1);
-        assert.equal(ctx.mocks.sheets.tracker.calls.length + ctx.mocks.slides.tracker.calls.length, 0);
+        assert.equal(editorCalls(ctx), 0);
         const logs = errMock.mock.calls.map((c) => c.arguments.join(' ')).join('\n');
         assert.ok(logs.includes('HTTP 503 UNAVAILABLE (backendError)'), logs);
         assert.ok(!logs.includes(SECRET_TOKEN) && !logs.includes(SECRET_BODY), logs);
@@ -165,7 +174,7 @@ describe('Native Workspace creation in the destination', () => {
           assert.ok(text.includes(reason), text);
           assert.ok(!text.includes('test-token-not-a-secret'), text);
           assert.equal(ctx.mocks.drive.tracker.getCalls('files.create').length, 1);
-          assert.equal(ctx.mocks.sheets.tracker.calls.length + ctx.mocks.slides.tracker.calls.length, 0);
+          assert.equal(editorCalls(ctx), 0);
         });
       }
     });
@@ -305,7 +314,8 @@ describe('Native Workspace creation in the destination', () => {
     assert.equal(ctx.mocks.slides.tracker.getCalls('presentations.batchUpdate').length, 1);
   });
 
-  for (const { tool, args } of cases) {
+  // Only Sheets and Slides read the new file back before initializing it.
+  for (const { tool, args } of cases.filter(c => c.tool === 'createGoogleSheet' || c.tool === 'createGoogleSlides')) {
     it(`${tool} retains normal read retries during metadata initialization`, async () => {
       const stub = tool === 'createGoogleSheet' ? ctx.mocks.sheets.service.spreadsheets.get : ctx.mocks.slides.service.presentations.get;
       let attempts = 0;
@@ -368,5 +378,19 @@ describe('Native Workspace creation in the destination', () => {
     assert.equal(result.isError, true);
     assert.ok(result.content[0].text!.includes('during slide creation (slide 2 of 3).'), result.content[0].text);
     assert.match(result.content[0].text!, /ID: native-file/);
+  });
+
+  it('createGoogleDoc inserts content once and reports a partial doc with its reason', async () => {
+    ctx.mocks.docs.service.documents.batchUpdate._setImpl(async () => { throw providerFailure(); });
+    const result = await callTool(ctx.client, 'createGoogleDoc', { name: 'Partial doc', content: 'Hello' });
+    assert.equal(result.isError, true);
+    const text = result.content[0].text!;
+    assert.match(text, /Created Google Doc but content insertion failed: Partial doc/);
+    assert.match(text, /ID: native-file/);
+    assert.match(text, /Retry content insertion with updateGoogleDoc \(documentId: native-file\)/);
+    assertSafeReason(text);
+    // A 503 is retryable, so a second call would mean the write was retried.
+    assert.equal(ctx.mocks.docs.tracker.getCalls('documents.batchUpdate').length, 1);
+    assert.equal(ctx.mocks.docs.tracker.getCalls('documents.batchUpdate')[0].args[0].documentId, 'native-file');
   });
 });

@@ -80,3 +80,15 @@ export function isGoogleRefusal(err: unknown): boolean {
   const status = googleHttpStatus(err);
   return status !== undefined && status >= 400 && status < 500;
 }
+
+/**
+ * The reply for a failed `files.create` of a new file (`what` is e.g.
+ * "Google Sheet"). A refusal created nothing; any other failure may have
+ * created the file, so the caller is told to look before retrying.
+ */
+export function describeCreateFailure(what: string, err: unknown): string {
+  const outcome = isGoogleRefusal(err)
+    ? 'Google refused the request, so no file was created.'
+    : 'the creation outcome is uncertain. Check the destination before retrying.';
+  return `${what} creation failed; ${outcome}\nReason: ${describeGoogleError(err)}`;
+}

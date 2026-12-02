@@ -12,6 +12,7 @@ import {
   padToDeclaredRange, projectResponseValue, type CanonicalBlock, type Hazard, type PreImageRange,
 } from './sheetGuard.js';
 import { withRetry } from '../utils/retry.js';
+import { describeGoogleError, isGoogleRefusal } from '../utils/googleError.js';
 
 // ---------------------------------------------------------------------------
 // Zod Schemas
@@ -1086,8 +1087,12 @@ export async function handleTool(
           ctx.log
         );
         spreadsheetId = file.data.id || undefined;
-      } catch {
-        return errorResponse('Google Sheet creation failed; the creation outcome may be uncertain. Check the destination before retrying.');
+      } catch (createError: unknown) {
+        const reason = describeGoogleError(createError);
+        ctx.log('createGoogleSheet: Drive files.create failed', { reason });
+        return errorResponse(isGoogleRefusal(createError)
+          ? `Google Sheet creation failed; Google refused the request, so no file was created.\nReason: ${reason}`
+          : `Google Sheet creation failed; the creation outcome is uncertain. Check the destination before retrying.\nReason: ${reason}`);
       }
       if (!spreadsheetId) {
         return errorResponse('Google Sheet creation returned no file ID. Check the destination before retrying; initialization was not attempted.');
@@ -1103,7 +1108,7 @@ export async function handleTool(
           }, { signal }),
           ctx.runtimeConfig,
           'sheets.spreadsheets.get(createdSheet)',
-          (message) => ctx.log(message)
+          ctx.log
         );
         // Drive chooses the tab ID and may localize its title. Use its actual
         // properties, then retain the tool's Sheet1 and minimum grid contract.
@@ -1147,9 +1152,12 @@ export async function handleTool(
             ctx.log
           );
         }
-      } catch {
-        // Do not log SDK errors: they may carry request content or credentials.
-        return errorResponse(`Google Sheet initialization failed during ${stage}.\nID: ${spreadsheetId}\nThe file exists but initialization is incomplete. Inspect it before retrying.`);
+      } catch (initError: unknown) {
+        // Only the safe summary is logged or returned: a raw gaxios error also
+        // carries the request config.
+        const reason = describeGoogleError(initError);
+        ctx.log('createGoogleSheet: initialization failed', { stage, spreadsheetId, reason });
+        return errorResponse(`Google Sheet initialization failed during ${stage}.\nID: ${spreadsheetId}\nReason: ${reason}\nThe file exists but initialization is incomplete. Inspect it before retrying.`);
       }
 
       return {

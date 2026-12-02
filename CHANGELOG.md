@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- **sheets/slides:** `createGoogleSheet` and `createGoogleSlides` failed with "The caller does not have permission" for a service account creating in a shared drive. They created the file in the caller's own Drive through the Sheets or Slides API and then moved it, and a service account has no Drive storage of its own. Both now create the file directly in the destination with Drive `files.create`, as `createGoogleDoc` already did ([#240](https://github.com/piotr-agier/google-drive-mcp/issues/240), [#241](https://github.com/piotr-agier/google-drive-mcp/pull/241))
+- **slides:** `createGoogleSlides` no longer leaves an empty starter slide before the requested ones, so a deck of N slides has N slides, not N+1. A caller that removed the extra first slide itself should stop doing so, or it will delete a requested slide ([#241](https://github.com/piotr-agier/google-drive-mcp/pull/241))
+- **sheets:** `createGoogleSheet` sizes the grid for the widest row of `data`, not the first, so a later row wider than 26 columns no longer overflows it, and empty `data` creates a blank sheet without a values write ([#241](https://github.com/piotr-agier/google-drive-mcp/pull/241))
+- **sheets/slides:** a failed `createGoogleSheet` or `createGoogleSlides` reports why. Every failure ends with a `Reason:` line with the HTTP status, Google's canonical status and reason, and the first line of its message, for example `HTTP 403 PERMISSION_DENIED (forbidden): The caller does not have permission`. Nothing from the request is shown or logged. A create Google refused (any 4xx) now says nothing was created. "Check the destination before retrying" is kept for a timeout, a transport failure or a 5xx, when the file may exist. A failed `createGoogleSlides` step names its slide, for example `slide creation (slide 2 of 3)` ([#240](https://github.com/piotr-agier/google-drive-mcp/issues/240))
+
 ## [2.14.0](https://github.com/piotr-agier/google-drive-mcp/compare/v2.13.0...v2.14.0) (2026-11-29)
 
 ### Added

@@ -1,14 +1,32 @@
 import assert from 'node:assert/strict';
-import { describe, it, before, after, beforeEach } from 'node:test';
+import { describe, it, before, after, beforeEach, mock } from 'node:test';
 import { setupTestServer, callTool, type TestContext } from '../helpers/setup-server.js';
+import { apiErrorFixture, gaxiosErrorFor } from '../helpers/gaxios-error.js';
 
 // Each integration file runs in its own process. Keep read retries fast while
 // retaining a nonzero retry policy so the single-attempt write assertions matter.
 process.env.GOOGLE_DRIVE_MCP_RETRY_BASE_DELAY = '1';
 
-const providerFailure = () => Object.assign(new Error('PRIVATE_PROVIDER_DETAIL'), {
-  response: { status: 503, data: { private: 'PRIVATE_PROVIDER_DETAIL' } },
+// A gaxios-shaped 503 whose request config carries what must never reach a
+// reply or a log: the bearer token and the request body.
+const SECRET_TOKEN = 'ya29.SECRET_ACCESS_TOKEN';
+const SECRET_BODY = 'PRIVATE_REQUEST_BODY';
+const providerFailure = () => Object.assign(new Error('The service is currently unavailable.'), {
+  status: 503,
+  config: { headers: { Authorization: `Bearer ${SECRET_TOKEN}` }, data: { name: SECRET_BODY } },
+  response: { status: 503, data: { error: {
+    code: 503, message: 'The service is currently unavailable.', status: 'UNAVAILABLE',
+    errors: [{ reason: 'backendError', message: 'The service is currently unavailable.' }],
+  } } },
 });
+const PROVIDER_REASON = 'Reason: HTTP 503 UNAVAILABLE (backendError): The service is currently unavailable.';
+
+/** The reply names Google's status, reason and message, and nothing from the request. */
+function assertSafeReason(text: string, reason = PROVIDER_REASON) {
+  assert.ok(text.includes(reason), text);
+  assert.ok(!text.includes(SECRET_TOKEN), text);
+  assert.ok(!text.includes(SECRET_BODY), text);
+}
 
 describe('Native Workspace creation in the destination', () => {
   let ctx: TestContext;
@@ -99,15 +117,57 @@ describe('Native Workspace creation in the destination', () => {
         assert.equal(ctx.mocks.sheets.tracker.calls.length + ctx.mocks.slides.tracker.calls.length, 0);
       });
 
-      it('never retries an ambiguous create or exposes the provider error', async () => {
+      it('never retries an ambiguous (5xx) create and reports its reason, not the request', async () => {
         ctx.mocks.drive.service.files.create._setImpl(async () => { throw providerFailure(); });
-        const result = await callTool(ctx.client, tool, { name: 'Ambiguous', ...args });
+        const errMock = mock.method(console, 'error', () => {});
+        let result;
+        try {
+          result = await callTool(ctx.client, tool, { name: 'Ambiguous', ...args });
+        } finally {
+          errMock.mock.restore();
+        }
         assert.equal(result.isError, true);
-        assert.match(result.content[0].text!, /creation outcome.*uncertain/i);
-        assert.doesNotMatch(result.content[0].text!, /PRIVATE_PROVIDER_DETAIL/);
+        assert.match(result.content[0].text!, /creation outcome is uncertain/i);
+        assert.match(result.content[0].text!, /Check the destination before retrying/);
+        assertSafeReason(result.content[0].text!);
         assert.equal(ctx.mocks.drive.tracker.getCalls('files.create').length, 1);
         assert.equal(ctx.mocks.sheets.tracker.calls.length + ctx.mocks.slides.tracker.calls.length, 0);
+        const logs = errMock.mock.calls.map((c) => c.arguments.join(' ')).join('\n');
+        assert.ok(logs.includes('HTTP 503 UNAVAILABLE (backendError)'), logs);
+        assert.ok(!logs.includes(SECRET_TOKEN) && !logs.includes(SECRET_BODY), logs);
       });
+
+      it('treats a timeout as an uncertain create', async () => {
+        ctx.mocks.drive.service.files.create._setImpl(async () => {
+          throw Object.assign(new Error('drive.files.create timed out after 5ms'), { code: 'ETIMEDOUT' });
+        });
+        const result = await callTool(ctx.client, tool, { name: 'Timed out', ...args });
+        assert.equal(result.isError, true);
+        assert.match(result.content[0].text!, /creation outcome is uncertain/i);
+        assert.ok(result.content[0].text!.includes('Reason: ETIMEDOUT: drive.files.create timed out after 5ms'));
+        assert.equal(ctx.mocks.drive.tracker.getCalls('files.create').length, 1);
+      });
+
+      // Real gaxios errors built from recorded Google bodies, so the reply is
+      // checked against the shape googleapis actually throws.
+      for (const [status, fixture, reason] of [
+        [403, 'insufficient-permission.json', 'Reason: HTTP 403 (insufficientPermissions): Insufficient Permission'],
+        [404, 'not-found.json', 'Reason: HTTP 404 NOT_FOUND (notFound): Requested entity was not found.'],
+      ] as const) {
+        it(`reports a refused (${status}) create as nothing created, with Google's status and reason`, async () => {
+          const refusal = await gaxiosErrorFor(status, apiErrorFixture(fixture));
+          ctx.mocks.drive.service.files.create._setImpl(async () => { throw refusal; });
+          const result = await callTool(ctx.client, tool, { name: 'Refused', ...args });
+          assert.equal(result.isError, true);
+          const text = result.content[0].text!;
+          assert.match(text, /Google refused the request, so no file was created/);
+          assert.doesNotMatch(text, /uncertain|before retrying/);
+          assert.ok(text.includes(reason), text);
+          assert.ok(!text.includes('test-token-not-a-secret'), text);
+          assert.equal(ctx.mocks.drive.tracker.getCalls('files.create').length, 1);
+          assert.equal(ctx.mocks.sheets.tracker.calls.length + ctx.mocks.slides.tracker.calls.length, 0);
+        });
+      }
     });
   }
 
@@ -165,7 +225,7 @@ describe('Native Workspace creation in the destination', () => {
       assert.equal(result.isError, true);
       assert.match(result.content[0].text!, /ID: native-file/);
       assert.ok(result.content[0].text!.includes(stage));
-      assert.doesNotMatch(result.content[0].text!, /PRIVATE_PROVIDER_DETAIL/);
+      assertSafeReason(result.content[0].text!);
       assert.equal(ctx.mocks.sheets.tracker.getCalls(`spreadsheets.${method}`).length, 1);
       assert.equal(ctx.mocks.drive.tracker.getCalls('files.create').length, 1);
       assert.equal(ctx.mocks.drive.tracker.getCalls('files.delete').length, 0);
@@ -223,7 +283,7 @@ describe('Native Workspace creation in the destination', () => {
     assert.equal(result.isError, true);
     assert.match(result.content[0].text!, /starter slide removal/);
     assert.match(result.content[0].text!, /ID: native-file/);
-    assert.doesNotMatch(result.content[0].text!, /PRIVATE_PROVIDER_DETAIL/);
+    assertSafeReason(result.content[0].text!);
     assert.equal(ctx.mocks.slides.tracker.getCalls('presentations.batchUpdate').length, 1);
   });
 
@@ -259,14 +319,14 @@ describe('Native Workspace creation in the destination', () => {
       assert.equal(ctx.mocks.drive.tracker.getCalls('files.create').length, 1);
     });
 
-    it(`${tool} reports a safe partial ID when metadata reads fail`, async () => {
+    it(`${tool} reports the partial ID and reason when metadata reads fail`, async () => {
       const stub = tool === 'createGoogleSheet' ? ctx.mocks.sheets.service.spreadsheets.get : ctx.mocks.slides.service.presentations.get;
-      stub._setImpl(async () => { throw new Error('PRIVATE_PROVIDER_DETAIL'); });
+      stub._setImpl(async () => { throw providerFailure(); });
       const result = await callTool(ctx.client, tool, { name: 'Partial metadata', ...args });
       assert.equal(result.isError, true);
       assert.match(result.content[0].text!, /ID: native-file/);
       assert.match(result.content[0].text!, /metadata/);
-      assert.doesNotMatch(result.content[0].text!, /PRIVATE_PROVIDER_DETAIL/);
+      assertSafeReason(result.content[0].text!);
     });
   }
 
@@ -279,7 +339,7 @@ describe('Native Workspace creation in the destination', () => {
   for (const stage of ['slide creation', 'placeholder lookup', 'text insertion']) {
     it(`reports the partial presentation and failed ${stage} stage`, async () => {
       if (stage === 'placeholder lookup') {
-        ctx.mocks.slides.service.presentations.pages.get._setImpl(async () => { throw new Error('PRIVATE_PROVIDER_DETAIL'); });
+        ctx.mocks.slides.service.presentations.pages.get._setImpl(async () => { throw providerFailure(); });
       } else {
         ctx.mocks.slides.service.presentations.batchUpdate._setImpl(async (request) => {
           if (Boolean(request.requestBody.requests[0].createSlide) === (stage === 'slide creation')) throw providerFailure();
@@ -289,11 +349,24 @@ describe('Native Workspace creation in the destination', () => {
       const result = await callTool(ctx.client, 'createGoogleSlides', { name: 'Partial', slides: [{ title: 'Title', content: 'Body' }] });
       assert.equal(result.isError, true);
       assert.match(result.content[0].text!, /ID: native-file/);
-      assert.ok(result.content[0].text!.includes(stage));
-      assert.doesNotMatch(result.content[0].text!, /PRIVATE_PROVIDER_DETAIL/);
+      assert.ok(result.content[0].text!.includes(`${stage} (slide 1 of 1)`), result.content[0].text);
+      assertSafeReason(result.content[0].text!);
       assert.equal(ctx.mocks.drive.tracker.getCalls('files.create').length, 1);
       assert.equal(ctx.mocks.drive.tracker.getCalls('files.delete').length, 0);
       assert.equal(ctx.mocks.slides.tracker.getCalls('presentations.batchUpdate').length, stage === 'text insertion' ? 2 : 1);
     });
   }
+
+  it('names the slide that failed in a multi-slide deck', async () => {
+    let creates = 0;
+    ctx.mocks.slides.service.presentations.batchUpdate._setImpl(async (request) => {
+      if (request.requestBody.requests[0].createSlide && ++creates === 2) throw providerFailure();
+      return { data: {} };
+    });
+    const slides = [{ title: 'One', content: 'A' }, { title: 'Two', content: 'B' }, { title: 'Three', content: 'C' }];
+    const result = await callTool(ctx.client, 'createGoogleSlides', { name: 'Partial deck', slides });
+    assert.equal(result.isError, true);
+    assert.ok(result.content[0].text!.includes('during slide creation (slide 2 of 3).'), result.content[0].text);
+    assert.match(result.content[0].text!, /ID: native-file/);
+  });
 });

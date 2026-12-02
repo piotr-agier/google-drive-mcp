@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.14.1](https://github.com/piotr-agier/google-drive-mcp/compare/v2.14.0...v2.14.1) (2026-12-02)
+
 ### Fixed
 
 - **sheets/slides:** `createGoogleSheet` and `createGoogleSlides` failed with "The caller does not have permission" for a service account creating in a shared drive. They created the file in the caller's own Drive through the Sheets or Slides API and then moved it, and a service account has no Drive storage of its own. Both now create the file directly in the destination with Drive `files.create`, as `createGoogleDoc` already did ([#240](https://github.com/piotr-agier/google-drive-mcp/issues/240), [#241](https://github.com/piotr-agier/google-drive-mcp/pull/241))

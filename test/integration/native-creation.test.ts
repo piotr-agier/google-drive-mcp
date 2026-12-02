@@ -393,4 +393,57 @@ describe('Native Workspace creation in the destination', () => {
     assert.equal(ctx.mocks.docs.tracker.getCalls('documents.batchUpdate').length, 1);
     assert.equal(ctx.mocks.docs.tracker.getCalls('documents.batchUpdate')[0].args[0].documentId, 'native-file');
   });
+
+  describe('duplicate-name check fails closed', () => {
+    const guarded = [
+      ...cases.map(({ tool, args }) => ({ tool, args: { name: 'Guarded', ...args } })),
+      { tool: 'createTextFile', args: { name: 'guarded.txt', content: 'Hello' } },
+      { tool: 'createFolder', args: { name: 'Guarded' } },
+    ];
+
+    for (const { tool, args } of guarded) {
+      it(`${tool} creates nothing when the check still fails after read retries`, async () => {
+        ctx.mocks.drive.service.files.list._setImpl(async () => { throw providerFailure(); });
+        const errMock = mock.method(console, 'error', () => {});
+        let result;
+        try {
+          result = await callTool(ctx.client, tool, args);
+        } finally {
+          errMock.mock.restore();
+        }
+        assert.equal(result.isError, true);
+        const text = result.content[0].text!;
+        assert.ok(text.includes(`Could not check whether "${args.name}" already exists in this location, so nothing was created.`), text);
+        assertSafeReason(text);
+        // The check is a read: the initial attempt plus the default 3 retries.
+        assert.equal(ctx.mocks.drive.tracker.getCalls('files.list').length, 4);
+        assert.equal(ctx.mocks.drive.tracker.getCalls('files.create').length, 0);
+        assert.equal(editorCalls(ctx), 0);
+        const logs = errMock.mock.calls.map((c) => c.arguments.join(' ')).join('\n');
+        assert.ok(!logs.includes(SECRET_TOKEN) && !logs.includes(SECRET_BODY), logs);
+      });
+    }
+
+    it('does not retry a refused check, and still creates nothing', async () => {
+      const refusal = await gaxiosErrorFor(403, apiErrorFixture('insufficient-permission.json'));
+      ctx.mocks.drive.service.files.list._setImpl(async () => { throw refusal; });
+      const result = await callTool(ctx.client, 'createGoogleDoc', { name: 'Refused check', content: 'Hello' });
+      assert.equal(result.isError, true);
+      assert.ok(result.content[0].text!.includes('Reason: HTTP 403 (insufficientPermissions): Insufficient Permission'));
+      assert.equal(ctx.mocks.drive.tracker.getCalls('files.list').length, 1);
+      assert.equal(ctx.mocks.drive.tracker.getCalls('files.create').length, 0);
+    });
+
+    it('creates once a transient check failure clears on retry', async () => {
+      let attempts = 0;
+      ctx.mocks.drive.service.files.list._setImpl(async () => {
+        if (++attempts === 1) throw providerFailure();
+        return { data: { files: [] } };
+      });
+      const result = await callTool(ctx.client, 'createGoogleDoc', { name: 'Transient check', content: 'Hello' });
+      assert.equal(result.isError, false, result.content[0].text);
+      assert.equal(attempts, 2);
+      assert.equal(ctx.mocks.drive.tracker.getCalls('files.create').length, 1);
+    });
+  });
 });

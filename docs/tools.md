@@ -2,6 +2,10 @@
 
 This server exposes 131 MCP tools across Google Drive, Docs, Sheets, Slides, and Calendar. Tool availability can depend on the granted OAuth scopes. Unless noted otherwise, every tool also accepts the optional top-level `account` parameter described in [Authentication](authentication.md#per-tool-account-selection).
 
+## Creating files
+
+`createTextFile`, `createFolder`, `createGoogleDoc`, `createDocFromHTML`, `createGoogleSheet` and `createGoogleSlides` refuse a name that already exists in the destination folder. If that check fails, with retries for timeouts, 429s and 503/504s, nothing is created. The error says so and ends with a `Reason:` line naming Google's HTTP status, canonical status and reason, and the first line of its message. Retry the call.
+
 ## Available Tools
 
 ### Search and Navigation

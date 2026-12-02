@@ -34,6 +34,7 @@ export interface ToolContext {
   log: (message: string, data?: any) => void;
   resolvePath: (pathStr: string) => Promise<string>;
   resolveFolderId: (input: string | undefined) => Promise<string>;
+  /** ID of a same-named file in the folder, or null. Throws if the lookup fails, so a create never proceeds unchecked. */
   checkFileExists: (name: string, parentFolderId?: string) => Promise<string | null>;
   validateTextFileExtension: (name: string) => void;
   runtimeConfig: RuntimeConfig;

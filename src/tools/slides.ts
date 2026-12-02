@@ -5,6 +5,7 @@ import type { ToolDefinition, ToolResult, ToolContext } from '../types.js';
 import { errorResponse } from '../types.js';
 import { uploadImageToDrive, deleteDriveFile } from '../utils/driveImageUpload.js';
 import { withRetry } from '../utils/retry.js';
+import { describeCreateFailure, describeGoogleError } from '../utils/googleError.js';
 import { countOccurrences, diagnoseZeroMatch } from './findDiagnostics.js';
 
 // ---------------------------------------------------------------------------
@@ -815,8 +816,9 @@ export async function handleTool(
           ctx.log
         );
         presentationId = file.data.id || undefined;
-      } catch {
-        return errorResponse('Google Slides creation failed; the creation outcome may be uncertain. Check the destination before retrying.');
+      } catch (createError: unknown) {
+        ctx.log('createGoogleSlides: Drive files.create failed', { reason: describeGoogleError(createError) });
+        return errorResponse(describeCreateFailure('Google Slides', createError));
       }
       if (!presentationId) {
         return errorResponse('Google Slides creation returned no file ID. Check the destination before retrying; initialization was not attempted.');
@@ -832,7 +834,7 @@ export async function handleTool(
           }, { signal }),
           ctx.runtimeConfig,
           'slides.presentations.get(createdPresentation)',
-          (message) => ctx.log(message)
+          ctx.log
         );
         // Drive-created presentations can contain a starter slide. Remove only
         // the slides returned for this newly created file, using their real IDs.
@@ -853,9 +855,10 @@ export async function handleTool(
           );
         }
 
-        for (const slide of a.slides) {
+        for (const [index, slide] of a.slides.entries()) {
           const slideObjectId = `slide_${uuidv4().substring(0, 8)}`;
-          stage = 'slide creation';
+          const slideLabel = `slide ${index + 1} of ${a.slides.length}`;
+          stage = `slide creation (${slideLabel})`;
           await withRetry(
             (signal) => slidesService.presentations.batchUpdate({
               presentationId,
@@ -873,7 +876,7 @@ export async function handleTool(
             ctx.log
           );
 
-          stage = 'placeholder lookup';
+          stage = `placeholder lookup (${slideLabel})`;
           const slidePage = await withRetry(
             (signal) => slidesService.presentations.pages.get({
               presentationId,
@@ -881,7 +884,7 @@ export async function handleTool(
             }, { signal }),
             ctx.runtimeConfig,
             'slides.presentations.pages.get',
-            (message) => ctx.log(message)
+            ctx.log
           );
 
           let titlePlaceholderId = '';
@@ -898,7 +901,7 @@ export async function handleTool(
             return errorResponse(`Google Slides initialization failed during ${stage}: title or body placeholder missing.\nID: ${presentationId}\nThe file exists but initialization is incomplete. Inspect it before retrying.`);
           }
 
-          stage = 'text insertion';
+          stage = `text insertion (${slideLabel})`;
           await withRetry(
             (signal) => slidesService.presentations.batchUpdate({
               presentationId,
@@ -914,9 +917,12 @@ export async function handleTool(
             ctx.log
           );
         }
-      } catch {
-        // Keep a safe recovery receipt without exposing the SDK error payload.
-        return errorResponse(`Google Slides initialization failed during ${stage}.\nID: ${presentationId}\nThe file exists but initialization is incomplete. Inspect it before retrying.`);
+      } catch (initError: unknown) {
+        // Only the safe summary is logged or returned: a raw gaxios error also
+        // carries the request config.
+        const reason = describeGoogleError(initError);
+        ctx.log('createGoogleSlides: initialization failed', { stage, presentationId, reason });
+        return errorResponse(`Google Slides initialization failed during ${stage}.\nID: ${presentationId}\nReason: ${reason}\nThe file exists but initialization is incomplete. Inspect it before retrying.`);
       }
 
       return {

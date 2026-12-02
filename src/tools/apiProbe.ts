@@ -2,6 +2,8 @@
 // `checkApis`. Pure apart from runApiProbe's timer; the requests themselves are
 // made by the handler in drive.ts.
 
+import { googleErrorBody, googleHttpStatus, type GoogleErrorBody } from '../utils/googleError.js';
+
 export type ApiProbeStatus = 'enabled' | 'disabled' | 'unknown';
 
 export interface ApiProbeResult {
@@ -34,41 +36,8 @@ export function requestsProbeScope(requestedScopes: readonly string[], api: keyo
   return API_PROBE_SCOPES[api].some((scope) => requestedScopes.includes(`${AUTH}${scope}`));
 }
 
-interface GoogleErrorBody {
-  code?: number;
-  message?: string;
-  errors?: Array<{ reason?: string }>;
-  details?: Array<{
-    '@type'?: string;
-    reason?: string;
-    metadata?: { activationUrl?: string };
-    links?: Array<{ url?: string }>;
-  }>;
-}
-
 const ACTIVATION_URL_IN_MESSAGE = /https:\/\/console\.(?:developers|cloud)\.google\.com\/apis\/[^\s"']+/;
 const DISABLED_MESSAGE = /has not been used in project .* before or it is disabled/i;
-
-function errorBody(err: unknown): GoogleErrorBody | undefined {
-  let data = (err as { response?: { data?: unknown } })?.response?.data;
-  if (typeof data === 'string') {
-    try {
-      data = JSON.parse(data);
-    } catch {
-      return undefined;
-    }
-  }
-  const body = (data as { error?: unknown } | undefined)?.error;
-  return body && typeof body === 'object' ? (body as GoogleErrorBody) : undefined;
-}
-
-function httpStatus(err: unknown): number | undefined {
-  const e = err as { status?: unknown; response?: { status?: unknown } };
-  for (const v of [e?.response?.status, e?.status]) {
-    if (typeof v === 'number' && Number.isFinite(v)) return v;
-  }
-  return undefined;
-}
 
 function activationUrl(body: GoogleErrorBody): string | undefined {
   const details = body.details ?? [];
@@ -91,7 +60,7 @@ function activationUrl(body: GoogleErrorBody): string | undefined {
  * failure included, is `unknown` and carries Google's message rather than a guess.
  */
 export function classifyApiProbeError(err: unknown): ApiProbeResult {
-  const body = errorBody(err);
+  const body = googleErrorBody(err);
   const message = body?.message ?? (err instanceof Error ? err.message : String(err));
 
   if (body) {
@@ -105,7 +74,7 @@ export function classifyApiProbeError(err: unknown): ApiProbeResult {
     }
   }
 
-  const status = httpStatus(err);
+  const status = googleHttpStatus(err);
   if (status === 400 || status === 404) return { status: 'enabled' };
   return { status: 'unknown', message };
 }

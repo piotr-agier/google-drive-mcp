@@ -2,6 +2,10 @@
 
 This server exposes 131 MCP tools across Google Drive, Docs, Sheets, Slides, and Calendar. Tool availability can depend on the granted OAuth scopes. Unless noted otherwise, every tool also accepts the optional top-level `account` parameter described in [Authentication](authentication.md#per-tool-account-selection).
 
+## Creating files
+
+`createTextFile`, `createFolder`, `createGoogleDoc`, `createDocFromHTML`, `createGoogleSheet` and `createGoogleSlides` refuse a name that already exists in the destination folder. If that check fails, with retries for timeouts, 429s and 503/504s, nothing is created. The error says so and ends with a `Reason:` line naming Google's HTTP status, canonical status and reason, and the first line of its message. Retry the call.
+
 ## Available Tools
 
 ### Search and Navigation
@@ -179,11 +183,13 @@ different identifiers; neither is accepted as a lock.
   - `name`: Document name
   - `content`: Document content
   - `parentFolderId`: Parent folder ID (optional)
+  - Creation and content insertion are each attempted once. If content insertion fails, the error gives the new document's ID and link, a `Reason:` line, and how to retry with `updateGoogleDoc`. If Google refuses the create (any 4xx), nothing was created. If the create times out, fails in transit, fails with a 5xx or returns no ID, check the destination before retrying, since a file may already exist.
 
 - **createDocFromHTML** - Create a Google Doc from HTML with styles, lists, tables, links, and inline images
   - `name`: Document name
   - `html`: HTML content
   - `parentFolderId`: Parent folder ID (optional)
+  - The upload is attempted once. A failure ends with a `Reason:` line. If Google refuses it (any 4xx), nothing was created. Otherwise check the destination before retrying.
 
 - **updateGoogleDoc** - Replace all content in a Google Doc. The replacement is one atomic batchUpdate, so a failure leaves the document unchanged rather than wiped. Accepts [`ifRevisionId`](#ifrevisionid)
   - `documentId`: Document ID
@@ -411,7 +417,7 @@ different identifiers; neither is accepted as a lock.
   - `data`: 2D array of cell values
   - `parentFolderId`: Parent folder ID (optional)
   - `valueInputOption`: `RAW` (default, safe) or `USER_ENTERED` (evaluates formulas) (optional)
-  - Creation and initialization mutations are attempted once. If initialization fails after creation, the error reports the file ID and failed stage; the partial file remains for inspection and recovery. If creation fails or returns no ID, check the destination before retrying because a file may already exist.
+  - Creation and initialization mutations are attempted once. Every failure carries a `Reason:` line with Google's HTTP status, canonical status and reason, and the first line of its message, e.g. `HTTP 403 PERMISSION_DENIED (forbidden): The caller does not have permission`; request details are never included. If initialization fails after creation, the error reports the file ID and failed stage; the partial file remains for inspection and recovery. If Google refuses the create (any 4xx), nothing was created. If the create times out, fails in transit, fails with a 5xx or returns no ID, check the destination before retrying because a file may already exist.
 
 - **updateGoogleSheet** - Update a Google Sheet
   - `spreadsheetId`: Spreadsheet ID
@@ -616,7 +622,7 @@ different identifiers; neither is accepted as a lock.
   - `name`: Presentation name
   - `slides`: Array of slides with title and content
   - `parentFolderId`: Parent folder ID (optional)
-  - Creation and initialization mutations are attempted once. If initialization fails after creation, the error reports the file ID and failed stage; the partial presentation remains for inspection and recovery. If creation fails or returns no ID, check the destination before retrying because a file may already exist.
+  - Creation and initialization mutations are attempted once. Every failure carries a `Reason:` line with Google's HTTP status, canonical status and reason, and the first line of its message, e.g. `HTTP 403 PERMISSION_DENIED (forbidden): The caller does not have permission`; request details are never included. If initialization fails after creation, the error reports the file ID and failed stage (with the slide number, e.g. `slide creation (slide 2 of 3)`); the partial presentation remains for inspection and recovery. If Google refuses the create (any 4xx), nothing was created. If the create times out, fails in transit, fails with a 5xx or returns no ID, check the destination before retrying because a file may already exist.
 
 - **updateGoogleSlides** - Update an existing presentation
   - `presentationId`: Presentation ID

@@ -52,6 +52,8 @@ import { GOOGLE_CALLBACK_PATH, isLoopbackHost, loadTeamConfig } from './auth/tea
 import { createTeamRuntime, type TeamRuntime } from './auth/team/runtime.js';
 import { coversScopes } from './auth/accountResolver.js';
 import { describeErrorForLog } from './auth/utils.js';
+import { describeGoogleError } from './utils/googleError.js';
+import { withRetry } from './utils/retry.js';
 
 import * as driveTools from './tools/drive.js';
 import * as docsTools from './tools/docs.js';
@@ -442,29 +444,45 @@ function validateTextFileExtension(name: string) {
   }
 }
 
+/**
+ * The duplicate-name guard of the create tools: the ID of a file with this name
+ * in the folder, or null. It fails closed. A lookup that still fails after the
+ * read retries throws, so the tool creates nothing instead of treating "could
+ * not check" as "no duplicate" and possibly creating a second file of that name.
+ */
 async function checkFileExists(name: string, parentFolderId: string = 'root', drive: drive_v3.Drive): Promise<string | null> {
+  const escapedName = escapeDriveQuery(name);
+  const query = `name = '${escapedName}' and '${parentFolderId}' in parents and trashed = false`;
+
+  let res;
   try {
-    const escapedName = escapeDriveQuery(name);
-    const query = `name = '${escapedName}' and '${parentFolderId}' in parents and trashed = false`;
-
-    const res = await drive.files.list({
-      q: query,
-      fields: 'files(id, name, mimeType)',
-      pageSize: 1,
-      // Dedup guard: PARENT_SCOPED_LIST_PARAMS (no corpora=allDrives) so an
-      // incompleteSearch partial result can't miss an existing file and let a
-      // duplicate be created.
-      ...PARENT_SCOPED_LIST_PARAMS
-    });
-
-    if (res.data.files && res.data.files.length > 0) {
-      return res.data.files[0].id || null;
-    }
-    return null;
+    res = await withRetry(
+      (signal) => drive.files.list({
+        q: query,
+        fields: 'files(id, name, mimeType)',
+        pageSize: 1,
+        // Dedup guard: PARENT_SCOPED_LIST_PARAMS (no corpora=allDrives) so an
+        // incompleteSearch partial result can't miss an existing file and let a
+        // duplicate be created.
+        ...PARENT_SCOPED_LIST_PARAMS
+      }, { signal }),
+      runtimeConfig,
+      'drive.files.list(checkFileExists)',
+      log
+    );
   } catch (error) {
-    log('Error checking file existence:', error);
-    return null;
+    const reason = describeGoogleError(error);
+    log('Duplicate-name check failed; nothing was created', { reason });
+    throw new Error(
+      `Could not check whether "${name}" already exists in this location, so nothing was created. ` +
+      `Retry the call.\nReason: ${reason}`
+    );
   }
+
+  if (res.data.files && res.data.files.length > 0) {
+    return res.data.files[0].id || null;
+  }
+  return null;
 }
 
 // -----------------------------------------------------------------------------

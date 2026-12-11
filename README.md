@@ -150,6 +150,7 @@ Every section that used to live in this README is now in one of these guides.
 - Use the narrowest OAuth scopes that support the tools you need.
 - Keep the default HTTP bind address on `127.0.0.1` unless the server is protected by TLS and access control.
 - Use [team mode](docs/deployment.md#team-mode-multi-user-http-deployments) for shared deployments so every request is authenticated as its caller.
+- Start a [hosted single-identity deployment](docs/deployment.md#hosted-single-identity-deployments) with `--no-host-files`, so its callers cannot read or write files on the server.
 - Treat `team-store.json` as a secret because it contains members' Google refresh tokens.
 
 See [Authentication](docs/authentication.md) and [Deployment](docs/deployment.md) for the complete security and identity model.

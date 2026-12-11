@@ -8,12 +8,12 @@ import * as docsTools from '../../src/tools/docs.js';
 import * as sheetsTools from '../../src/tools/sheets.js';
 import * as slidesTools from '../../src/tools/slides.js';
 import * as calendarTools from '../../src/tools/calendar.js';
-import { HOST_PATH_TOOLS, teamModeRefusal, teamModeToolDefinition } from '../../src/tools/hostPaths.js';
+import { HOST_PATH_TOOLS, hostPathRefusal, withoutHostPaths } from '../../src/tools/hostPaths.js';
 import type { ToolDefinition } from '../../src/types.js';
 
 // ---------------------------------------------------------------------------
-// Server-filesystem paths are refused in team mode (src/tools/hostPaths.ts).
-// These tests keep that list complete: a new tool that takes a path, or reads
+// Server-filesystem paths are refused in team mode and under --no-host-files
+// (src/tools/hostPaths.ts). These tests keep that list complete: a new tool that takes a path, or reads
 // the disk without going through src/utils/hostFiles.ts, fails here instead of
 // shipping unguarded.
 // ---------------------------------------------------------------------------
@@ -43,12 +43,30 @@ test("a hidden tool's path is required, a trimmed tool's path is optional", () =
   for (const [tool, policy] of Object.entries(HOST_PATH_TOOLS)) {
     const required = schemaOf(byName.get(tool)!).required ?? [];
     for (const arg of policy.args) {
-      if (policy.teamMode === 'hide-tool') {
-        assert.ok(required.includes(arg), `${tool} is hidden in team mode, so "${arg}" should be required`);
+      if (policy.whenDenied === 'hide-tool') {
+        assert.ok(required.includes(arg), `${tool} is hidden without its path, so "${arg}" should be required`);
       } else {
-        assert.ok(!required.includes(arg), `${tool} keeps working in team mode, so "${arg}" must be optional`);
+        assert.ok(!required.includes(arg), `${tool} keeps working without its path, so "${arg}" must be optional`);
       }
     }
+  }
+});
+
+test('a trimmed tool names the input that remains, and only a trimmed tool does', () => {
+  for (const [tool, policy] of Object.entries(HOST_PATH_TOOLS)) {
+    if (policy.whenDenied === 'hide-tool') {
+      assert.equal(policy.remainingInput, undefined, `${tool} is hidden: nothing remains to require`);
+      continue;
+    }
+    const remaining = policy.remainingInput;
+    assert.ok(remaining, `${tool} is trimmed, so it must name the input that remains`);
+    assert.ok(!policy.args.includes(remaining), `${tool}: the remaining input cannot be a path argument`);
+    const schema = schemaOf(byName.get(tool)!);
+    assert.ok(schema.properties?.[remaining], `${tool}: inputSchema has no "${remaining}"`);
+    assert.ok(
+      !(schema.required ?? []).includes(remaining),
+      `${tool}: "${remaining}" is optional while the path is offered`,
+    );
   }
 });
 
@@ -80,7 +98,7 @@ test('the registry covers exactly the six known server-path tools', () => {
   // Spelled out independently of the registry, so a removal shows up in review.
   assert.deepEqual(
     Object.entries(HOST_PATH_TOOLS)
-      .map(([tool, p]) => `${tool}:${p.args.join(',')}:${p.teamMode}`)
+      .map(([tool, p]) => `${tool}:${p.args.join(',')}:${p.whenDenied}`)
       .sort(),
     [
       'downloadFile:localPath:hide-tool',
@@ -93,21 +111,21 @@ test('the registry covers exactly the six known server-path tools', () => {
   );
 });
 
-test('teamModeToolDefinition hides or trims exactly the registered tools', () => {
+test('withoutHostPaths hides or trims exactly the registered tools', () => {
   for (const def of definitions) {
     const policy = HOST_PATH_TOOLS[def.name];
-    const teamDef = teamModeToolDefinition(def);
+    const trimmed = withoutHostPaths(def);
     if (!policy) {
-      assert.equal(teamDef, def, `${def.name} must be advertised unchanged`);
+      assert.equal(trimmed, def, `${def.name} must be advertised unchanged`);
       continue;
     }
-    if (policy.teamMode === 'hide-tool') {
-      assert.equal(teamDef, null, `${def.name} must be hidden in team mode`);
+    if (policy.whenDenied === 'hide-tool') {
+      assert.equal(trimmed, null, `${def.name} must be hidden`);
       continue;
     }
-    assert.ok(teamDef);
+    assert.ok(trimmed);
     const before = schemaOf(def);
-    const after = schemaOf(teamDef);
+    const after = schemaOf(trimmed);
     for (const arg of policy.args) {
       assert.equal(after.properties?.[arg], undefined, `${def.name}.${arg} must be stripped`);
       assert.ok(!(after.required ?? []).includes(arg));
@@ -117,30 +135,71 @@ test('teamModeToolDefinition hides or trims exactly the registered tools', () =>
       Object.keys(before.properties ?? {}).filter((p) => !policy.args.includes(p)),
       `${def.name}: only the path arguments are removed`,
     );
+    assert.deepEqual(
+      after.required,
+      [...(before.required ?? []), policy.remainingInput],
+      `${def.name}: the remaining input becomes required`,
+    );
     assert.ok(before.properties?.[policy.args[0]], 'the shared definition itself is not mutated');
+    assert.ok(!(before.required ?? []).includes(policy.remainingInput!), 'nor is its required list');
   }
 });
 
-test('teamModeRefusal refuses hidden tools always and trimmed tools only when the path is sent', () => {
-  assert.equal(teamModeRefusal('search', { localPath: '/etc/passwd' }), null, 'unregistered tools pass');
+test('what is advertised without server paths never mentions a removed argument or a hidden tool', () => {
+  // A model reads these descriptions: one that names an argument the schema
+  // lacks, or a tool that is not listed, sends it straight into a refusal.
+  const hiddenTools = Object.entries(HOST_PATH_TOOLS)
+    .filter(([, p]) => p.whenDenied === 'hide-tool')
+    .map(([tool]) => tool);
+  const mentions = (text: string, word: string) => new RegExp(`\\b${word}\\b`).test(text);
 
-  for (const [tool, policy] of Object.entries(HOST_PATH_TOOLS)) {
-    const withPath = teamModeRefusal(tool, { [policy.args[0]]: '/srv/secret' });
-    assert.ok(withPath, `${tool} with a path must be refused`);
-    assert.match(withPath, /not available in team mode/);
-    assert.ok(withPath.endsWith(policy.alternative), `${tool}: the refusal ends with the alternative`);
-
-    const withoutPath = teamModeRefusal(tool, {});
-    if (policy.teamMode === 'hide-tool') {
-      assert.ok(withoutPath, `${tool} is refused even without a path`);
-    } else {
-      assert.equal(withoutPath, null, `${tool} without a path must go through`);
+  const offenders: string[] = [];
+  for (const def of definitions) {
+    const trimmed = withoutHostPaths(def);
+    if (!trimmed) continue;
+    const texts: Array<[string, string]> = [
+      [`${def.name} (description)`, trimmed.description],
+      ...Object.entries(schemaOf(trimmed).properties ?? {}).map(
+        ([prop, spec]): [string, string] => [`${def.name}.${prop}`, spec?.description ?? ''],
+      ),
+    ];
+    // An argument name is checked on the tool that lost it; a hidden tool's
+    // name is checked everywhere.
+    const lostArgs = HOST_PATH_TOOLS[def.name]?.args ?? [];
+    for (const [where, text] of texts) {
+      for (const word of [...lostArgs, ...hiddenTools]) {
+        if (mentions(text, word)) offenders.push(`${where} mentions ${word}`);
+      }
     }
   }
+  assert.deepEqual(offenders, []);
+  assert.equal(hiddenTools.length, 4, 'the check looked for the hidden tools');
+});
 
-  // Any value counts as "sent", including an empty string or null.
-  assert.ok(teamModeRefusal('uploadFile', { localPath: '' }));
-  assert.ok(teamModeRefusal('uploadFile', { localPath: null }));
+test('hostPathRefusal refuses hidden tools always and trimmed tools only when the path is sent', () => {
+  for (const denial of ['team-mode', 'host-files-disabled'] as const) {
+    const where = denial === 'team-mode' ? /not available in team mode/ : /not available on this server.*--no-host-files/;
+    assert.equal(hostPathRefusal('search', { localPath: '/etc/passwd' }, denial), null, 'unregistered tools pass');
+
+    for (const [tool, policy] of Object.entries(HOST_PATH_TOOLS)) {
+      const withPath = hostPathRefusal(tool, { [policy.args[0]]: '/srv/secret' }, denial);
+      assert.ok(withPath, `${tool} with a path must be refused`);
+      assert.match(withPath, where);
+      assert.ok(!withPath.includes('/srv/secret'), `${tool}: the refusal does not echo the path`);
+      assert.ok(withPath.endsWith(policy.alternative), `${tool}: the refusal ends with the alternative`);
+
+      const withoutPath = hostPathRefusal(tool, {}, denial);
+      if (policy.whenDenied === 'hide-tool') {
+        assert.ok(withoutPath, `${tool} is refused even without a path`);
+      } else {
+        assert.equal(withoutPath, null, `${tool} without a path must go through`);
+      }
+    }
+
+    // Any value counts as "sent", including an empty string or null.
+    assert.ok(hostPathRefusal('uploadFile', { localPath: '' }, denial));
+    assert.ok(hostPathRefusal('uploadFile', { localPath: null }, denial));
+  }
 });
 
 // ---------------------------------------------------------------------------

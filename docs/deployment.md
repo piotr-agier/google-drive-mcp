@@ -128,6 +128,18 @@ The HTTP endpoint is `POST /mcp` for JSON-RPC requests, `GET /mcp` for SSE strea
 
 When binding to `127.0.0.1` (default), DNS rebinding protection is automatically enabled. For remote deployments (`0.0.0.0`), prefer [Team Mode](#team-mode-multi-user-http-deployments), which authenticates every request with per-user OAuth; a single-identity remote deployment (service account or external token) must sit behind a reverse proxy with TLS and its own access control. **Without authentication and TLS, anyone who can reach the port gets full access to the configured Google Drive account.**
 
+### Hosted single-identity deployments
+
+A service account or external token served over HTTP to people other than the machine's owner is a hosted deployment, even though every caller shares one Google identity. Start it with `--no-host-files` (`GOOGLE_DRIVE_MCP_DISABLE_HOST_FILES=1`):
+
+```bash
+google-drive-mcp start --transport http --host 0.0.0.0 --port 3100 --no-host-files
+```
+
+Six tools take a path on the server's own disk (see [Paths on the server](tools.md#paths-on-the-server)). On a personal install that disk is the caller's. On a hosted one it is yours, and without the switch **every caller can read any file the server process can read**, by uploading it to the shared Drive: the service-account key named by `GOOGLE_APPLICATION_CREDENTIALS`, the process environment, anything else on the host. That turns access through your proxy into a credential that outlives it. `downloadFile` writes to the same disk. With the switch set, `uploadPdfWithSplit`, `downloadFile`, `insertLocalImage` and `insertSlidesLocalImage` are not listed and are refused, and `uploadFile` and `replaceSlideImage` are offered without their path argument; callers send content as `contentBase64` and images by URL.
+
+The switch is off by default because the server cannot tell a hosted deployment from a personal one: a personal Docker install binds `0.0.0.0` as well, and there the mounted paths are the owner's own files. An HTTP server started on a non-loopback address without the switch prints a note saying so. [Team mode](#team-mode-multi-user-http-deployments) needs no switch: it never offers these paths.
+
 ### MCP client configuration (HTTP)
 
 ```json

@@ -8,7 +8,12 @@ This server exposes 131 MCP tools across Google Drive, Docs, Sheets, Slides, and
 
 ## Paths on the server
 
-Six tools take a path on the filesystem of the machine running the server: `uploadFile` (`localPath`), `uploadPdfWithSplit`, `downloadFile`, `insertLocalImage`, `insertSlidesLocalImage` and `replaceSlideImage` (`localImagePath`). On a personal install that machine is yours. In [team mode](deployment.md#team-mode-multi-user-http-deployments) it belongs to the operator, never to the member calling the tool, so team mode does not offer these paths: `uploadPdfWithSplit`, `downloadFile`, `insertLocalImage` and `insertSlidesLocalImage` are not listed and are refused if called, and `uploadFile` and `replaceSlideImage` are listed without their path argument. Team members send file content as `contentBase64` to `uploadFile`, and images by URL.
+Six tools take a path on the filesystem of the machine running the server: `uploadFile` (`localPath`), `uploadPdfWithSplit`, `downloadFile`, `insertLocalImage`, `insertSlidesLocalImage` and `replaceSlideImage` (`localImagePath`). On a personal install that machine is yours. Where the caller is remote it belongs to the operator, never to the person calling the tool, and the server does not offer these paths: `uploadPdfWithSplit`, `downloadFile`, `insertLocalImage` and `insertSlidesLocalImage` are not listed and are refused if called, and `uploadFile` and `replaceSlideImage` are listed without their path argument, with `contentBase64` and `imageUrl` required instead. Callers send file content as `contentBase64` to `uploadFile`, and images by URL.
+
+That is the case in two deployments:
+
+- [Team mode](deployment.md#team-mode-multi-user-http-deployments), always.
+- Any other deployment started with `--no-host-files` (`GOOGLE_DRIVE_MCP_DISABLE_HOST_FILES=1`). Set it on a [hosted single-identity deployment](deployment.md#hosted-single-identity-deployments): the server cannot tell one from a personal install, so it keeps the paths unless told otherwise.
 
 ## Available Tools
 
@@ -119,7 +124,7 @@ Six tools take a path on the filesystem of the machine running the server: `uplo
 - **authTestFileAccess** - Test Drive access (optionally against a specific `fileId`)
 
 - **uploadFile** - Upload a file (any type: image, audio, video, PDF, etc.) to Google Drive, either from a local path or from base64-encoded content. Can also upload the content as a new version of an existing file (in-place update)
-  - `localPath`: Absolute path to the local file (provide either `localPath` or `contentBase64`). Not available in team mode
+  - `localPath`: Absolute path to the local file (provide either `localPath` or `contentBase64`). Not available in team mode or with `--no-host-files`
   - `contentBase64`: Base64-encoded file content — alternative to `localPath`, useful for remote/HTTP deployments where the client has no access to the server's filesystem (optional). Must be valid (standard) base64; invalid input is rejected
   - `fileId`: ID of an existing file to update in place — the uploaded content becomes a new version of that file, keeping its ID, links, and revision history (optional; omit to create a new file. Not combinable with `parentFolderId` or `convertToGoogleFormat`)
   - `name`: File name in Drive (optional, defaults to local filename; required when creating a new file from `contentBase64`)
@@ -131,9 +136,9 @@ Six tools take a path on the filesystem of the machine running the server: `uplo
     - `.pptx` / `.ppt` → Google Slides
     - File extension is stripped from the name automatically (e.g., `report.docx` becomes `report`)
 
-- **downloadFile** - Download a Google Drive file to a local path. Not available in team mode
+- **downloadFile** - Download a Google Drive file to a local path. Not available in team mode or with `--no-host-files`
   - `fileId`: Google Drive file ID
-  - `localPath`: Absolute local path to save the file (can be a directory or full file path). A path with a `..` segment is refused. The file is created exactly at that path: an existing entry there, a symlink included, counts as an existing file, and `overwrite` replaces the entry itself instead of writing to wherever a symlink points
+  - `localPath`: Absolute local path to save the file (can be a directory or full file path). The file is created exactly at that path: an existing entry there, a symlink included, counts as an existing file, and `overwrite` replaces the entry itself instead of writing to wherever a symlink points
   - `exportMimeType`: For Google Workspace files, MIME type to export as (optional, e.g., 'application/pdf', 'text/csv')
   - `overwrite`: Whether to overwrite existing files (optional, default: false)
 
@@ -148,7 +153,7 @@ Six tools take a path on the filesystem of the machine running the server: `uplo
   - `maxResults`: Maximum PDFs to process (optional, default: 100)
   - `continueOnError`: Continue processing after individual failures (optional, default: true)
 
-- **uploadPdfWithSplit** - Upload a local PDF, optionally split into chunked PDF parts before upload. Not available in team mode
+- **uploadPdfWithSplit** - Upload a local PDF, optionally split into chunked PDF parts before upload. Not available in team mode or with `--no-host-files`
   - `localPath`: Absolute local path to PDF
   - `split`: Enable split mode metadata output (optional, default: false)
   - `maxPagesPerChunk`: Advisory chunk size for split planning (optional)
@@ -373,7 +378,7 @@ different identifiers; neither is accepted as a lock.
   - `index`: Position to insert at (1-based)
   - `width`, `height`: Image dimensions in points (optional)
 
-- **insertLocalImage** - Upload a local image file to Drive and insert it into a document. Not available in team mode; use `insertImageFromUrl`
+- **insertLocalImage** - Upload a local image file to Drive and insert it into a document. Not available in team mode or with `--no-host-files`; use `insertImageFromUrl`
   - `documentId`: Document ID
   - `localImagePath`: Absolute path to the local image file
   - `index`: Position to insert at (1-based)
@@ -729,7 +734,7 @@ different identifiers; neither is accepted as a lock.
 
 - **replaceSlideImage** - Replace an existing image in place, preserving layering, position, size, and crop
   - `presentationId`, `imageObjectId`: Presentation and image element IDs
-  - Source (use one): `imageUrl` (public URL) OR `localImagePath` (uploaded to Drive briefly, then cleaned up; not available in team mode)
+  - Source (use one): `imageUrl` (public URL) OR `localImagePath` (uploaded to Drive briefly, then cleaned up; not available in team mode or with `--no-host-files`)
   - `replaceMethod`: `CENTER_INSIDE` (default) or `CENTER_CROP` (optional)
 
 - **setElementZOrder** - Change element stacking order (`BRING_TO_FRONT`, `BRING_FORWARD`, `SEND_BACKWARD`, `SEND_TO_BACK`)
@@ -741,7 +746,7 @@ different identifiers; neither is accepted as a lock.
   - `presentationId`, `objectId`: Presentation and element IDs
   - `text`: New text content (empty string clears the element)
 
-- **insertSlidesLocalImage** - Upload a local image to Drive and insert it into a slide. Not available in team mode; use `insertSlidesImageFromUrl`
+- **insertSlidesLocalImage** - Upload a local image to Drive and insert it into a slide. Not available in team mode or with `--no-host-files`; use `insertSlidesImageFromUrl`
   - `presentationId`, `pageObjectId`: Presentation and slide IDs
   - `localImagePath`: Absolute path on the server
   - `x`, `y`, `width`, `height`: Position and size in EMU (optional)

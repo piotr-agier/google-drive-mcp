@@ -44,7 +44,7 @@ import {
   ALL_DRIVES_LIST_PARAMS,
   PARENT_SCOPED_LIST_PARAMS,
 } from './utils.js';
-import type { AccountOps, AddAccountResult, ToolContext, ToolResult } from './types.js';
+import type { AccountOps, AddAccountResult, HostFilesystemAccess, ToolContext, ToolResult } from './types.js';
 import { errorResponse } from './types.js';
 import { loadRuntimeConfig, parseBoolEnv, type RuntimeConfig } from './utils/cliArgs.js';
 import { allAuthModeOverrideEnvVars } from './auth/externalAuth.js';
@@ -61,7 +61,7 @@ import * as sheetsTools from './tools/sheets.js';
 import * as slidesTools from './tools/slides.js';
 import * as calendarTools from './tools/calendar.js';
 import { ADMIN_TOOLS, FALLBACK_META, TOOL_META } from './tools/toolMeta.js';
-import { teamModeRefusal, teamModeToolDefinition } from './tools/hostPaths.js';
+import { hostPathRefusal, withoutHostPaths } from './tools/hostPaths.js';
 
 const FOLDER_MIME_TYPE = 'application/vnd.google-apps.folder';
 
@@ -608,8 +608,8 @@ function stripAccountArg(args: Record<string, unknown>): Record<string, unknown>
  */
 async function buildToolContext(
   sessionId: string,
-  scopedAccount?: AccountRecord,
-  opts: { tolerateClientFailure?: boolean } = {},
+  scopedAccount: AccountRecord | undefined,
+  opts: { tolerateClientFailure?: boolean; hostFilesystem: HostFilesystemAccess },
 ): Promise<ToolContext> {
   const sys = requireAuthSystem();
   const account = scopedAccount ?? defaultAccountOrUndefined();
@@ -658,8 +658,10 @@ async function buildToolContext(
       drive ? checkFileExists(name, parentFolderId, drive) : noAccount(),
     validateTextFileExtension,
     runtimeConfig,
-    // The server runs for its owner here, so a local path is the caller's own file.
-    hostFilesystem: 'allowed',
+    // 'allowed' where the server runs for the person who owns the machine, so
+    // a local path is the caller's own file; 'denied' where the operator has
+    // said callers are remote (--no-host-files). The dispatcher decides.
+    hostFilesystem: opts.hostFilesystem,
 
     // Multi-account surface
     sessionId,
@@ -732,9 +734,9 @@ async function handleTeamToolCall(
     }
     // A path on the server's disk is never the member's own file: refuse it
     // before any scope check, Drive call or file access (src/tools/hostPaths.ts).
-    const hostPathRefusal = teamModeRefusal(toolName, rawArgs);
-    if (hostPathRefusal) {
-      return errorResponse(hostPathRefusal);
+    const refusal = hostPathRefusal(toolName, rawArgs, 'team-mode');
+    if (refusal) {
+      return errorResponse(refusal);
     }
 
     if (!ADMIN_TOOLS.has(toolName)) {
@@ -866,6 +868,9 @@ function createMcpServer(config: RuntimeConfig = runtimeConfig): Server {
   if (resourcesEnabled) {
     registerResourceHandlers(s);
   }
+  if (config.disableHostFiles && !teamRuntime) {
+    log('Server-filesystem paths disabled via GOOGLE_DRIVE_MCP_DISABLE_HOST_FILES / --no-host-files');
+  }
 
   s.setRequestHandler(ListToolsRequestSchema, async () => {
     const definitions = domainModules.flatMap((m) => m.toolDefinitions);
@@ -879,21 +884,36 @@ function createMcpServer(config: RuntimeConfig = runtimeConfig): Server {
       return {
         tools: definitions
           .filter((d) => d.name !== 'manage_accounts' && !TEAM_HIDDEN_TOOLS.has(d.name))
-          .map(teamModeToolDefinition)
+          .map(withoutHostPaths)
           .filter((d): d is NonNullable<typeof d> => d !== null)
           .map(withAnnotations),
       };
     }
-    return { tools: definitions.map(withAccountParam).map(withAnnotations) };
+    // --no-host-files: the same trimming as team mode, for a hosted deployment
+    // whose callers are remote but share one identity.
+    const offered = config.disableHostFiles
+      ? definitions.map(withoutHostPaths).filter((d): d is NonNullable<typeof d> => d !== null)
+      : definitions;
+    return { tools: offered.map(withAccountParam).map(withAnnotations) };
   });
 
   s.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
     if (teamRuntime) {
       return handleTeamToolCall(request.params.name, request.params.arguments ?? {}, extra);
     }
-    await ensureAuthSystem();
     const toolName = request.params.name;
     const rawArgs = request.params.arguments ?? {};
+    // --no-host-files: refuse a server path before anything else, the auth
+    // system included, so a refused call reads no file and reaches no API.
+    if (config.disableHostFiles) {
+      const refusal = hostPathRefusal(toolName, rawArgs, 'host-files-disabled');
+      if (refusal) {
+        log('Refused server-path tool call (host files disabled)', { tool: toolName });
+        return errorResponse(refusal);
+      }
+    }
+    const hostFilesystem: HostFilesystemAccess = config.disableHostFiles ? 'denied' : 'allowed';
+    await ensureAuthSystem();
     // Resolve per-session state against the transport's real session id — the
     // Mcp-Session-Id on HTTP (one server per session), or the 'stdio' sentinel
     // when the transport has none (stdio / in-memory). Each HTTP session must
@@ -912,7 +932,7 @@ function createMcpServer(config: RuntimeConfig = runtimeConfig): Server {
         // account's context for back-compat but ignore any `account` arg. Tolerate
         // a missing/unusable default so manage_accounts still works with zero
         // accounts or a revoked default (its handlers only touch accountOps).
-        ctx = await buildToolContext(sessionId, undefined, { tolerateClientFailure: true });
+        ctx = await buildToolContext(sessionId, undefined, { tolerateClientFailure: true, hostFilesystem });
         toolArgs = rawArgs;
       } else {
         const meta = TOOL_META[toolName] ?? FALLBACK_META;
@@ -932,7 +952,7 @@ function createMcpServer(config: RuntimeConfig = runtimeConfig): Server {
           );
         }
         const account = targeting.accounts[0];
-        ctx = await buildToolContext(sessionId, account);
+        ctx = await buildToolContext(sessionId, account, { hostFilesystem });
         toolArgs = stripAccountArg(rawArgs);
         if (meta.opKind === 'write' && sys.store.list().length > 1) {
           actingAccount = account;
@@ -1101,6 +1121,11 @@ Options:
   --no-resources[=<bool>]    Disable the MCP resource protocol (gdrive:/// listing/reading);
                              tools stay available. Bare flag disables; --no-resources=false
                              re-enables (overrides a truthy GOOGLE_DRIVE_MCP_DISABLE_RESOURCES).
+  --no-host-files[=<bool>]   Refuse every tool input that names a path on this machine's disk
+                             (uploadFile localPath, downloadFile, the local-image tools). Use
+                             it when the callers are not the person who owns this machine, as
+                             in a hosted single-identity deployment. Team mode always refuses
+                             them. Bare flag disables; --no-host-files=false re-enables.
   --api-timeout=<ms>         Per-request API timeout in ms; 0 disables (default: 120000)
   --token-refresh-timeout=<ms>
                              Per-attempt OAuth token refresh timeout in ms; 0 disables
@@ -1126,6 +1151,7 @@ Environment Variables:
   Common Configuration:
   GOOGLE_DRIVE_MCP_SCOPES               Comma-separated scopes to request (aliases or full URLs; defaults to all Drive/Docs/Sheets/Slides/Calendar scopes). Applies to local OAuth, external OAuth, and service account modes.
   GOOGLE_DRIVE_MCP_DISABLE_RESOURCES    Disable the MCP resource protocol (gdrive:/// listing/reading); tools stay available. Accepts 1/0, true/false, yes/no, on/off. Mirrored by the --no-resources[=<bool>] flag. (default: enabled)
+  GOOGLE_DRIVE_MCP_DISABLE_HOST_FILES   Refuse every tool input that names a path on this machine's disk; set it on a hosted deployment whose callers do not own this machine. Accepts 1/0, true/false, yes/no, on/off. Mirrored by the --no-host-files[=<bool>] flag. Team mode always refuses them. (default: paths allowed)
 
   Transport Configuration:
   MCP_TRANSPORT                         Transport mode: stdio or http (default: stdio)
@@ -1774,6 +1800,15 @@ async function startHttpTransport(args: CliArgs): Promise<void> {
           );
         }
       }
+    } else if (!runtimeConfig.disableHostFiles && !isLoopbackHost(httpHost)) {
+      // A personal Docker install binds 0.0.0.0 too, so this cannot be decided
+      // for the operator; it can only be said once, where they will read it.
+      console.error(
+        'Note: tool inputs that name a path on this machine (uploadFile localPath, downloadFile, ' +
+          'the local-image tools) are enabled, and the server is not bound to loopback. If the ' +
+          'callers are not the person who owns this machine, start it with --no-host-files ' +
+          '(GOOGLE_DRIVE_MCP_DISABLE_HOST_FILES=1): otherwise each of them can read and write its files.',
+      );
     }
 
     const { app, sessions } = createHttpApp(httpHost, teamRuntime ? { teamAuth: teamRuntime } : undefined);

@@ -309,9 +309,9 @@ const ReplaceSlideImageSchema = z.object({
   imageUrl: z.string().url().optional(),
   localImagePath: z.string().min(1).optional(),
   replaceMethod: z.enum(['CENTER_INSIDE', 'CENTER_CROP']).optional().default('CENTER_INSIDE'),
-}).refine((d) => (d.imageUrl !== undefined) !== (d.localImagePath !== undefined), {
-  message: "Provide exactly one of imageUrl or localImagePath",
 });
+// "Exactly one image source" is checked in the handler, not refined here: the
+// message names the sources this server offers, and that depends on the context.
 
 const SetElementZOrderSchema = z.object({
   presentationId: z.string().min(1, "Presentation ID is required"),
@@ -735,8 +735,8 @@ export const toolDefinitions: ToolDefinition[] = [
       properties: {
         presentationId: { type: "string", description: "Presentation ID" },
         imageObjectId: { type: "string", description: "Object ID of the image to replace (from getSlideElementInfo)" },
-        imageUrl: { type: "string", description: "Publicly accessible URL of the replacement image (use this OR localImagePath)" },
-        localImagePath: { type: "string", description: "Absolute path to a local replacement image (uploaded to Drive briefly, then cleaned up)" },
+        imageUrl: { type: "string", description: "Publicly accessible URL of the replacement image" },
+        localImagePath: { type: "string", description: "Absolute path to a local replacement image, on the machine running this server (uploaded to Drive briefly, then cleaned up). Provide either this or imageUrl, not both." },
         replaceMethod: { type: "string", enum: ["CENTER_INSIDE", "CENTER_CROP"], description: "How the new image fits the existing bounds (default: CENTER_INSIDE)" }
       },
       required: ["presentationId", "imageObjectId"]
@@ -2247,6 +2247,16 @@ export async function handleTool(
       const validation = ReplaceSlideImageSchema.safeParse(args);
       if (!validation.success) return errorResponse(validation.error.errors[0].message);
       const a = validation.data;
+
+      if ((a.imageUrl !== undefined) === (a.localImagePath !== undefined)) {
+        // Where server paths are denied the tool is listed without
+        // localImagePath, so the message must not send the caller looking for it.
+        return errorResponse(
+          ctx.hostFilesystem === 'allowed'
+            ? 'Provide exactly one of imageUrl or localImagePath'
+            : 'Provide imageUrl',
+        );
+      }
 
       const slidesService = ctx.google.slides({ version: 'v1', auth: ctx.authClient });
       const doReplace = async (url: string) => withRetry(

@@ -96,11 +96,6 @@ function isPathWithinDirectory(targetPath: string, directoryPath: string): boole
   return relativePath === '' || (!relativePath.startsWith('..') && !isAbsolute(relativePath));
 }
 
-/** True when any segment of the path is `..` (a name like `a..b` is fine). */
-function hasParentSegment(path: string): boolean {
-  return path.split(/[\\/]/).includes('..');
-}
-
 /**
  * Whether anything is at the path, without following a final symlink: a
  * dangling symlink exists here, where existsSync would say it does not.
@@ -165,15 +160,13 @@ export async function downloadDriveFile(
   log: (message: string, data?: unknown) => void,
   access: HostFilesystemAccess,
 ): Promise<DownloadFileResult> {
-  // Writing to the server's disk is only for a server running for its owner
-  // (never team mode); refuse before anything else, Drive calls included.
+  // Writing to the server's disk is only for a server running for the person
+  // who owns the machine (never team mode, never under --no-host-files);
+  // refuse before anything else, Drive calls included.
   assertHostFilesystem(access);
 
   if (!isAbsolute(args.localPath)) {
     throw new Error('localPath must be an absolute path');
-  }
-  if (hasParentSegment(args.localPath)) {
-    throw new Error("localPath must not contain '..' segments. Give the path without them.");
   }
 
   const normalizedLocalPath = resolve(args.localPath);

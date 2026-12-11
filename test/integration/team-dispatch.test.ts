@@ -440,6 +440,41 @@ describe('Team mode — bearer-guarded per-user dispatch', () => {
     assert.ok(replace, 'replaceSlideImage stays available');
     assert.equal(replace.inputSchema.properties.localImagePath, undefined, 'without localImagePath');
     assert.ok(replace.inputSchema.properties.imageUrl, 'with imageUrl');
+
+    // The input that remains is required now that the path is gone.
+    assert.ok(upload.inputSchema.required.includes('contentBase64'), 'contentBase64 is required');
+    assert.ok(replace.inputSchema.required.includes('imageUrl'), 'imageUrl is required');
+
+    // Nothing a member's model reads points at what is not there: neither a
+    // removed argument on the tool that lost it, nor a hidden tool anywhere.
+    const hiddenTool = new RegExp(`\\b(${PATH_ONLY_TOOLS.join('|')})\\b`);
+    for (const tool of tools) {
+      const texts: string[] = [
+        tool.description ?? '',
+        ...Object.values(tool.inputSchema.properties ?? {}).map((p: any) => p.description ?? ''),
+      ];
+      for (const text of texts) {
+        assert.doesNotMatch(text, hiddenTool, `${tool.name}: "${text}"`);
+        if (tool === upload || tool === replace) {
+          assert.doesNotMatch(text, /\blocal(Image)?Path\b/, `${tool.name}: "${text}"`);
+        }
+      }
+    }
+  });
+
+  it('asks for the remaining input by name when a trimmed tool is called without one', async () => {
+    const bearer = await signIn({ sub: 'sub-alice', email: 'alice@corp.example', scope: DRIVE_SCOPE });
+    const sid = await initSession(bearer);
+
+    const upload = await parseResponse(await mcpPost(bearer, sid, toolsCall('uploadFile', { name: 'empty.txt' })));
+    assert.equal(upload.result.isError, true);
+    assert.equal(upload.result.content[0].text, 'Error: Provide contentBase64');
+
+    const replace = await parseResponse(await mcpPost(bearer, sid, toolsCall('replaceSlideImage', {
+      presentationId: 'p', imageObjectId: 'i',
+    })));
+    assert.equal(replace.result.isError, true);
+    assert.equal(replace.result.content[0].text, 'Error: Provide imageUrl');
   });
 
   it('refuses server paths before reading the disk or calling Drive', async () => {

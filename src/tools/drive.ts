@@ -131,10 +131,9 @@ const UploadFileSchema = z.object({
   parentFolderId: z.string().optional(),
   mimeType: z.string().optional(),
   convertToGoogleFormat: z.boolean().optional()
-}).refine(
-  (data) => !!data.localPath !== !!data.contentBase64,
-  { message: "Provide exactly one of localPath or contentBase64" }
-);
+});
+// "Exactly one content source" is checked in the handler, not refined here: the
+// message names the sources this server offers, and that depends on the context.
 
 const DownloadFileSchema = z.object({
   fileId: z.string().min(1, "File ID is required"),
@@ -567,14 +566,14 @@ export const toolDefinitions: ToolDefinition[] = [
   },
   {
     name: "uploadFile",
-    description: "Upload a file (any type: image, audio, video, PDF, etc.) to Google Drive, either from a local path on the server or from base64-encoded content. When fileId is provided, uploads the content as a new version of that existing file (in-place update) instead of creating a new file.",
+    description: "Upload a file (any type: image, audio, video, PDF, etc.) to Google Drive. When fileId is provided, uploads the content as a new version of that existing file (in-place update) instead of creating a new file.",
     inputSchema: {
       type: "object",
       properties: {
-        localPath: { type: "string", description: "Absolute path to the local file to upload (on the machine running this server). Provide either localPath or contentBase64." },
-        contentBase64: { type: "string", description: "Base64-encoded file content. Alternative to localPath for clients without access to the server's filesystem. Provide either localPath or contentBase64." },
+        localPath: { type: "string", description: "Absolute path to the local file to upload (on the machine running this server). Provide either this or contentBase64, not both. The Drive file name defaults to this file's name." },
+        contentBase64: { type: "string", description: "Base64-encoded file content, sent in the request itself. For a client that has no file on the server's filesystem to name." },
         fileId: { type: "string", description: "ID of an existing Drive file to update in place: the uploaded content becomes a new version of this file (same ID, revision history preserved). Omit to create a new file." },
-        name: { type: "string", description: "File name in Drive (defaults to local filename; required when creating a new file from contentBase64)" },
+        name: { type: "string", description: "File name in Drive (required when creating a new file from contentBase64)" },
         parentFolderId: { type: "string", description: "Parent folder ID or path (e.g., '/Work/Projects'). Creates folders if needed. Defaults to root. Not allowed with fileId (use moveItem to move a file)." },
         mimeType: { type: "string", description: "MIME type (auto-detected from extension if omitted)" },
         convertToGoogleFormat: { type: "boolean", description: "Convert uploaded file to Google Workspace format (e.g., .docx to Google Doc, .xlsx to Google Sheet, .pptx to Google Slides). Defaults to false. Not allowed with fileId." }
@@ -1643,6 +1642,16 @@ export async function handleTool(
         return errorResponse(validation.error.errors[0].message);
       }
       const data = validation.data;
+
+      if (!!data.localPath === !!data.contentBase64) {
+        // Where server paths are denied the tool is listed without localPath,
+        // so the message must not send the caller looking for it.
+        return errorResponse(
+          ctx.hostFilesystem === 'allowed'
+            ? 'Provide exactly one of localPath or contentBase64'
+            : 'Provide contentBase64',
+        );
+      }
 
       if (data.fileId && data.convertToGoogleFormat) {
         return errorResponse('convertToGoogleFormat cannot be combined with fileId (in-place update).');

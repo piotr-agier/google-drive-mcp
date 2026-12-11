@@ -2,9 +2,10 @@
 // The only way tool code touches the server's filesystem.
 //
 // A path a caller names is read only through the helpers below, and each of
-// them refuses unless the tool context grants host filesystem access. Team
-// mode's context denies it, and a context that does not say 'allowed' is
-// treated as denied, so a handler reached by any route fails closed.
+// them refuses unless the tool context grants host filesystem access. The
+// context denies it in team mode and under --no-host-files, and a context that
+// does not say 'allowed' is treated as denied, so a handler reached by any
+// route fails closed.
 // test/schema/host-paths.test.ts keeps every other tool module from importing
 // `fs` directly.
 //

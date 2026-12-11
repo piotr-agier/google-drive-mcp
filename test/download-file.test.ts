@@ -247,8 +247,9 @@ test('replaces existing file when overwrite is true and download succeeds', asyn
 });
 
 // ---------------------------------------------------------------------------
-// Containment: the bytes land exactly at the named path, never through a
-// symlink, never via '..', and never when host filesystem access is denied.
+// The bytes land exactly at the named path: never through a symlink, never
+// over an entry that appeared meanwhile, and never when host filesystem access
+// is denied.
 // ---------------------------------------------------------------------------
 
 test('refuses when host filesystem access is denied, before any Drive call', async () => {
@@ -275,37 +276,76 @@ test('refuses when host filesystem access is denied, before any Drive call', asy
   }
 });
 
-test("rejects a localPath with a '..' segment before any Drive call", async () => {
+test("normalizes a '..' segment in localPath and writes to the path it names", async () => {
+  // downloadFile has no base directory to escape from: any absolute path is
+  // accepted, so '..' is ordinary path syntax and resolves as it always has.
   const tempDir = createTempDir();
   try {
-    const { drive, calls } = createMockDrive({ mimeType: 'text/plain', name: 'note.txt' });
-    for (const localPath of [
-      `${tempDir}/../escaped.txt`,
-      `${tempDir}/sub/../../escaped.txt`,
-      `${tempDir}\\..\\escaped.txt`,
-    ]) {
-      await assert.rejects(
-        () => downloadDriveFile(drive, { fileId: 'file-123', localPath }, () => {}, 'allowed'),
-        /'\.\.' segments/,
-        localPath
-      );
-    }
-    assert.equal(calls.metadataGetCount, 0);
+    const { drive } = createMockDrive({ mimeType: 'text/plain', name: 'note.txt' });
+
+    const result = await downloadDriveFile(
+      drive,
+      { fileId: 'file-123', localPath: `${tempDir}/sub/../note.txt` },
+      () => {},
+      'allowed'
+    );
+
+    assert.equal(result.resolvedPath, join(tempDir, 'note.txt'));
+    assert.equal(readFileSync(join(tempDir, 'note.txt'), 'utf8'), 'payload');
   } finally {
     rmSync(tempDir, { recursive: true, force: true });
   }
 });
 
-test("accepts a file name that merely contains '..'", async () => {
+test('does not overwrite or remove an entry that appears after the existence check', async () => {
+  // streamFactory runs at the media request: after the existence check, before
+  // the file is opened. The exclusive open must fail, and the cleanup must
+  // leave alone a file this call did not create.
   const tempDir = createTempDir();
   try {
-    const outputPath = join(tempDir, 'report..v2.txt');
-    const { drive } = createMockDrive({ mimeType: 'text/plain', name: 'report.txt' });
+    const target = join(tempDir, 'note.txt');
+    const { drive } = createMockDrive({
+      mimeType: 'text/plain',
+      name: 'note.txt',
+      streamFactory: () => {
+        writeFileSync(target, 'theirs', 'utf8');
+        return Readable.from(['payload']);
+      },
+    });
 
-    const result = await downloadDriveFile(drive, { fileId: 'file-123', localPath: outputPath }, () => {}, 'allowed');
+    await assert.rejects(
+      () => downloadDriveFile(drive, { fileId: 'file-123', localPath: target }, () => {}, 'allowed'),
+      /already exists/
+    );
 
-    assert.equal(result.resolvedPath, outputPath);
-    assert.equal(readFileSync(outputPath, 'utf8'), 'payload');
+    assert.equal(readFileSync(target, 'utf8'), 'theirs');
+    assert.deepEqual(readdirSync(tempDir), ['note.txt'], 'no temporary file is left behind');
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test('with overwrite, an entry that appears after the existence check is reported, not replaced', async () => {
+  // The target did not exist at the check, so the download writes it directly
+  // rather than through a temp file; the exclusive open still refuses.
+  const tempDir = createTempDir();
+  try {
+    const target = join(tempDir, 'note.txt');
+    const { drive } = createMockDrive({
+      mimeType: 'text/plain',
+      name: 'note.txt',
+      streamFactory: () => {
+        writeFileSync(target, 'theirs', 'utf8');
+        return Readable.from(['payload']);
+      },
+    });
+
+    await assert.rejects(
+      () => downloadDriveFile(drive, { fileId: 'file-123', localPath: target, overwrite: true }, () => {}, 'allowed'),
+      /appeared at .* during the download; nothing was written/
+    );
+
+    assert.equal(readFileSync(target, 'utf8'), 'theirs');
   } finally {
     rmSync(tempDir, { recursive: true, force: true });
   }

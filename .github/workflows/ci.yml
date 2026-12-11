@@ -49,3 +49,19 @@ jobs:
 
       - name: Test
         run: npm test
+
+  docker-build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v5
+
+      # Build only: nothing is pushed to a registry.
+      - name: Build Docker image
+        run: docker build -t google-drive-mcp:ci .
+
+      - name: Smoke-test the image
+        run: |
+          docker run --rm google-drive-mcp:ci --version
+          docker run --rm google-drive-mcp:ci --help > /dev/null
+          test "$(docker run --rm --entrypoint id google-drive-mcp:ci -un)" = "node"

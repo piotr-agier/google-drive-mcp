@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- **docker:** the Dockerfile is a multi-stage build that compiles the TypeScript sources inside the image, so `docker build` no longer needs `npm install && npm run build` on the host first. The image is always built from `src/`: a `dist/` directory built on the host is now ignored, and a build context without `src/`, `scripts/` and `tsconfig.json` fails. The base image moves from `node:20-slim` to `node:22-slim`, as Node.js 20 is past end of life. `/config` is owned by the runtime user, so a directory or volume mounted there is writable. CI builds the image and runs it on every pull request; nothing is published to a registry ([#243](https://github.com/piotr-agier/google-drive-mcp/pull/243))
+
 ## [2.14.1](https://github.com/piotr-agier/google-drive-mcp/compare/v2.14.0...v2.14.1) (2026-12-02)
 
 ### Fixed

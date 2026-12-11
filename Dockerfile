@@ -1,31 +1,44 @@
-# Use Node.js LTS as base image
-FROM node:20-slim
+# Build stage: compile the TypeScript sources inside the image, so the result
+# never depends on a dist/ directory built on the host.
+FROM node:22-slim AS build
 
-# Set working directory
 WORKDIR /app
 
-# Copy package files
+# --ignore-scripts skips the "prepare" hook, which would run the build before
+# the sources are copied in.
 COPY package*.json ./
+RUN npm ci --ignore-scripts
 
-# Install production dependencies only, skipping lifecycle scripts
-RUN npm ci --only=production --ignore-scripts
+COPY tsconfig.json ./
+COPY scripts ./scripts
+COPY src ./src
 
-# Copy built distribution files
-COPY dist ./dist
+RUN npm run build
 
-# Create directory for config files
-RUN mkdir -p /config
+# Runtime stage: production dependencies and the built bundle only.
+FROM node:22-slim AS runtime
 
-# Set environment variables
+WORKDIR /app
+
+COPY package*.json ./
+RUN npm ci --omit=dev --ignore-scripts \
+    && npm cache clean --force
+
+# The application files stay owned by root: the runtime user needs to write
+# only to /config.
+COPY --from=build /app/dist ./dist
+
+RUN mkdir -p /config \
+    && chown node:node /config
+
 ENV NODE_ENV=production
 ENV GOOGLE_DRIVE_OAUTH_CREDENTIALS=/config/gcp-oauth.keys.json
 ENV GOOGLE_DRIVE_MCP_TOKEN_PATH=/config/tokens.json
 
-# Make the main script executable
-RUN chmod +x dist/index.js
-
 # Run as non-root user
 USER node
 
-# Start the server
+# Default port of the optional HTTP transport; stdio needs no port.
+EXPOSE 3100
+
 ENTRYPOINT ["node", "dist/index.js"]

@@ -22,16 +22,14 @@ Use stdio for local desktop clients. Use Streamable HTTP for hosted single-ident
 
 ### Building the Docker Image
 
-1. **Build the project** (required before Docker build):
-   ```bash
-   npm install
-   npm run build
-   ```
+The Dockerfile compiles the TypeScript sources inside the image, so no local
+Node.js build is needed:
 
-2. **Build the Docker image**:
-   ```bash
-   docker build -t google-drive-mcp .
-   ```
+```bash
+docker build -t google-drive-mcp .
+```
+
+The image is built from `src/`. A `dist/` directory built on the host is ignored.
 
 ### Running the Docker Container
 

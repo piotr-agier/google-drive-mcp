@@ -132,20 +132,15 @@ docker build -t google-drive-mcp .
 # The client will invoke scripts/docker-mcp.sh, which auto-replaces the stale container
 ```
 
-### "npm ci failed" during Docker build
-**Problem:** Docker build fails with `tsc: not found` or similar errors.
+### Local changes missing from the Docker image
+**Problem:** The image does not contain changes you built locally with `npm run build`.
 
-**Solution:**
+**Cause:** The Dockerfile compiles `src/` inside the image and ignores the host's `dist/` directory.
+
+**Solution:** Make the change in `src/` and rebuild the image:
 ```bash
-# Build the project locally first
-npm install
-npm run build
-
-# Then build Docker image
 docker build -t google-drive-mcp .
 ```
-
-The Dockerfile expects the `dist/` directory to exist from your local build.
 
 ### "Google's token endpoint did not respond within 15000ms"
 **Problem:** An access-token refresh stalled. The server gives each refresh attempt 15 seconds and retries once, then fails the call with this message rather than leaving every call waiting on the stalled request. It is a connectivity problem between the server and `oauth2.googleapis.com` (a proxy, a firewall, or a dropped connection), not a revoked grant.

@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it, mock } from 'node:test';
 import { createHash, randomBytes } from 'node:crypto';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { Server as HttpServer } from 'node:http';
 import { google } from 'googleapis';
 
@@ -102,11 +105,12 @@ describe('Team mode — bearer-guarded per-user dispatch', () => {
   let clientId: string;
   /** Auth clients handed to google.drive(), in call order. */
   let driveAuths: any[];
+  let mocks: ReturnType<typeof createAllMocks>;
 
   before(async () => {
     mod = await import('../../src/index.js');
 
-    const mocks = createAllMocks();
+    mocks = createAllMocks();
     driveAuths = [];
     (google as any).drive = (opts: any) => {
       driveAuths.push(opts?.auth);
@@ -410,6 +414,84 @@ describe('Team mode — bearer-guarded per-user dispatch', () => {
     const called = await parseResponse(await mcpPost(bearer, sid, toolsCall('authGetStatus', {}, 4)));
     assert.equal(called.result.isError, true);
     assert.match(called.result.content[0].text, /not available in team mode/);
+  });
+
+  // A path on the server's disk is the operator's file, never the member's:
+  // team mode neither offers nor accepts one (src/tools/hostPaths.ts).
+  const PATH_ONLY_TOOLS = ['insertLocalImage', 'insertSlidesLocalImage', 'uploadPdfWithSplit', 'downloadFile'];
+
+  it('hides tools whose only input is a server path and trims path arguments from the rest', async () => {
+    const bearer = await signIn({ sub: 'sub-alice', email: 'alice@corp.example', scope: DRIVE_SCOPE });
+    const sid = await initSession(bearer);
+    const tools = (await parseResponse(
+      await mcpPost(bearer, sid, { jsonrpc: '2.0', method: 'tools/list', id: 2 }),
+    )).result.tools;
+
+    for (const name of PATH_ONLY_TOOLS) {
+      assert.equal(tools.find((t: any) => t.name === name), undefined, `${name} must be hidden`);
+    }
+
+    const upload = tools.find((t: any) => t.name === 'uploadFile');
+    assert.ok(upload, 'uploadFile stays available');
+    assert.equal(upload.inputSchema.properties.localPath, undefined, 'without localPath');
+    assert.ok(upload.inputSchema.properties.contentBase64, 'with contentBase64');
+
+    const replace = tools.find((t: any) => t.name === 'replaceSlideImage');
+    assert.ok(replace, 'replaceSlideImage stays available');
+    assert.equal(replace.inputSchema.properties.localImagePath, undefined, 'without localImagePath');
+    assert.ok(replace.inputSchema.properties.imageUrl, 'with imageUrl');
+  });
+
+  it('refuses server paths before reading the disk or calling Drive', async () => {
+    const bearer = await signIn({ sub: 'sub-alice', email: 'alice@corp.example', scope: DRIVE_SCOPE });
+    const sid = await initSession(bearer);
+    const dir = mkdtempSync(join(tmpdir(), 'team-host-paths-'));
+    try {
+      const secret = join(dir, 'team-store.json');
+      writeFileSync(secret, '{"refreshToken":"secret"}');
+      const downloadTarget = join(dir, 'written-by-download.txt');
+      mocks.drive.tracker.reset();
+
+      const calls: Array<[string, Record<string, unknown>, RegExp]> = [
+        ['uploadFile', { localPath: secret }, /localPath is not available in team mode.*contentBase64/s],
+        ['replaceSlideImage', { presentationId: 'p', imageObjectId: 'i', localImagePath: secret }, /localImagePath is not available in team mode.*imageUrl/s],
+        ['insertLocalImage', { documentId: 'd', localImagePath: secret, index: 1 }, /insertLocalImage is not available in team mode.*insertImageFromUrl/s],
+        ['insertSlidesLocalImage', { presentationId: 'p', pageObjectId: 's', localImagePath: secret }, /insertSlidesImageFromUrl/],
+        ['uploadPdfWithSplit', { localPath: secret }, /uploadPdfWithSplit is not available in team mode/],
+        ['downloadFile', { fileId: 'file-1', localPath: downloadTarget, overwrite: true }, /downloadFile is not available in team mode/],
+        // A path-only tool is refused even without its path.
+        ['insertLocalImage', {}, /insertLocalImage is not available in team mode/],
+      ];
+      let id = 10;
+      for (const [name, args, expected] of calls) {
+        const body = await parseResponse(await mcpPost(bearer, sid, toolsCall(name, args, id++)));
+        assert.equal(body.result.isError, true, `${name} must be refused`);
+        assert.match(body.result.content[0].text, expected);
+      }
+
+      for (const method of ['files.create', 'files.get', 'files.update', 'files.export', 'permissions.create']) {
+        assert.equal(mocks.drive.tracker.getCalls(method).length, 0, `no Drive ${method} call`);
+      }
+      assert.equal(existsSync(downloadTarget), false, 'nothing was written to the server disk');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('still uploads content sent in the request (contentBase64)', async () => {
+    const bearer = await signIn({ sub: 'sub-alice', email: 'alice@corp.example', scope: DRIVE_SCOPE });
+    const sid = await initSession(bearer);
+    mocks.drive.tracker.reset();
+
+    const body = await parseResponse(await mcpPost(bearer, sid, toolsCall('uploadFile', {
+      contentBase64: Buffer.from('hello team').toString('base64'),
+      name: 'hello.txt',
+    })));
+
+    assert.notEqual(body.result.isError, true, JSON.stringify(body.result?.content));
+    const creates = mocks.drive.tracker.getCalls('files.create');
+    assert.equal(creates.length, 1);
+    assert.equal(creates[0].args[0].requestBody.name, 'hello.txt');
   });
 
   it('never touches the local account system', async () => {

@@ -61,6 +61,7 @@ import * as sheetsTools from './tools/sheets.js';
 import * as slidesTools from './tools/slides.js';
 import * as calendarTools from './tools/calendar.js';
 import { ADMIN_TOOLS, FALLBACK_META, TOOL_META } from './tools/toolMeta.js';
+import { teamModeRefusal, teamModeToolDefinition } from './tools/hostPaths.js';
 
 const FOLDER_MIME_TYPE = 'application/vnd.google-apps.folder';
 
@@ -657,6 +658,8 @@ async function buildToolContext(
       drive ? checkFileExists(name, parentFolderId, drive) : noAccount(),
     validateTextFileExtension,
     runtimeConfig,
+    // The server runs for its owner here, so a local path is the caller's own file.
+    hostFilesystem: 'allowed',
 
     // Multi-account surface
     sessionId,
@@ -726,6 +729,12 @@ async function handleTeamToolCall(
           'single-user auth state, which does not apply to a team member signed in through ' +
           'the connector OAuth flow.',
       );
+    }
+    // A path on the server's disk is never the member's own file: refuse it
+    // before any scope check, Drive call or file access (src/tools/hostPaths.ts).
+    const hostPathRefusal = teamModeRefusal(toolName, rawArgs);
+    if (hostPathRefusal) {
+      return errorResponse(hostPathRefusal);
     }
 
     if (!ADMIN_TOOLS.has(toolName)) {
@@ -802,6 +811,8 @@ async function buildTeamToolContext(
     validateTextFileExtension,
     runtimeConfig,
     userId: sub,
+    // The caller is a remote member; the server's disk belongs to the operator.
+    hostFilesystem: 'denied',
 
     sessionId,
     resolveAccount: async () => {
@@ -862,10 +873,14 @@ function createMcpServer(config: RuntimeConfig = runtimeConfig): Server {
       // Team mode: identity comes from the bearer, so the `account` parameter
       // is never injected and local account management is not offered. Local
       // single-user auth tools are hidden too (they report the server's
-      // tokens.json state, which is meaningless for an OAuth-signed-in member).
+      // tokens.json state, which is meaningless for an OAuth-signed-in member),
+      // and so are server-filesystem paths: whole tools whose only input is
+      // one, and the path arguments of tools that have another input.
       return {
         tools: definitions
           .filter((d) => d.name !== 'manage_accounts' && !TEAM_HIDDEN_TOOLS.has(d.name))
+          .map(teamModeToolDefinition)
+          .filter((d): d is NonNullable<typeof d> => d !== null)
           .map(withAnnotations),
       };
     }

@@ -176,6 +176,8 @@ google-drive-mcp start --transport http --host 0.0.0.0 --port 3100 \
 
 Team mode is mutually exclusive with service-account and external-token modes, never reads or writes `tokens.json`, and disables `manage_accounts`, the per-tool `account` parameter, and the `gdrive:///` resources capability — identity always comes from the bearer token. Google scopes follow `GOOGLE_DRIVE_MCP_SCOPES` as usual; each user's tool access is additionally gated by the scopes they actually granted at their own consent screen.
 
+Team mode also never reads or writes a file on the server's own disk on a member's behalf: that disk belongs to the deployment, not to the member. `uploadPdfWithSplit`, `downloadFile`, `insertLocalImage` and `insertSlidesLocalImage` are not offered, and `uploadFile` and `replaceSlideImage` are offered without their server-path argument (`localPath`, `localImagePath`). Members upload by sending the content as `contentBase64` to `uploadFile`, and insert images by URL. See [Paths on the server](tools.md#paths-on-the-server).
+
 ### Security notes
 
 - **`team-store.json` is the deployment's most sensitive file.** It holds every member's Google refresh token (necessarily in cleartext — they must be replayed to Google) plus registered clients; MCP tokens are stored only as SHA-256 hashes. It is written with mode `0600` — protect the volume accordingly.

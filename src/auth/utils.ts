@@ -47,6 +47,11 @@ export function getSecureTokenPath(): string {
   return path.join(getConfigDir(), 'tokens.json');
 }
 
+/** Whether the single-user token file exists (for status reporting). */
+export function secureTokenFileExists(): boolean {
+  return fs.existsSync(getSecureTokenPath());
+}
+
 // Returns the legacy token path for backward compatibility
 export function getLegacyTokenPath(): string {
   const projectRoot = getProjectRoot();

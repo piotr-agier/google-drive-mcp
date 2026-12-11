@@ -209,3 +209,58 @@ test('--max-body-bytes=0 falls back to the default too', withBodyVar(undefined, 
 test('--max-body-bytes leaves --api-timeout alone', withBodyVar(undefined, () => {
   assert.equal(loadRuntimeConfig(['--max-body-bytes=2097152']).apiTimeout, 120_000);
 }));
+
+// ---------------------------------------------------------------------------
+// disableHostFiles: GOOGLE_DRIVE_MCP_DISABLE_HOST_FILES / --no-host-files
+// ---------------------------------------------------------------------------
+const HOST_FILES_VAR = 'GOOGLE_DRIVE_MCP_DISABLE_HOST_FILES';
+
+function withHostFilesVar(value: string | undefined, fn: () => void) {
+  return () => {
+    const saved = process.env[HOST_FILES_VAR];
+    if (value === undefined) delete process.env[HOST_FILES_VAR];
+    else process.env[HOST_FILES_VAR] = value;
+    try {
+      fn();
+    } finally {
+      if (saved === undefined) delete process.env[HOST_FILES_VAR];
+      else process.env[HOST_FILES_VAR] = saved;
+    }
+  };
+}
+
+test('disableHostFiles defaults to false: a personal install keeps its local paths', withHostFilesVar(undefined, () => {
+  assert.equal(loadRuntimeConfig([]).disableHostFiles, false);
+}));
+
+for (const v of ['1', 'true', 'yes', 'on', ' TRUE ']) {
+  test(`disableHostFiles is true for env value ${JSON.stringify(v)}`, withHostFilesVar(v, () => {
+    assert.equal(loadRuntimeConfig([]).disableHostFiles, true);
+  }));
+}
+
+for (const v of ['0', 'false', 'no', 'off', '']) {
+  test(`disableHostFiles is false for env value ${JSON.stringify(v)}`, withHostFilesVar(v, () => {
+    assert.equal(loadRuntimeConfig([]).disableHostFiles, false);
+  }));
+}
+
+test('--no-host-files sets disableHostFiles true, over a falsy env value too', withHostFilesVar('0', () => {
+  assert.equal(loadRuntimeConfig(['--no-host-files']).disableHostFiles, true);
+}));
+
+test('--no-host-files=false re-enables, overriding a truthy env value', withHostFilesVar('1', () => {
+  assert.equal(loadRuntimeConfig(['--no-host-files=false']).disableHostFiles, false);
+}));
+
+// The safe side for this flag: a mistyped value must not leave host files on.
+test('--no-host-files=<garbage> keeps host files disabled', withHostFilesVar(undefined, () => {
+  assert.equal(loadRuntimeConfig(['--no-host-files=maybe']).disableHostFiles, true);
+  assert.equal(loadRuntimeConfig(['--no-host-files=']).disableHostFiles, true);
+}));
+
+test('--no-host-files and --no-resources are independent', withHostFilesVar(undefined, () => {
+  const cfg = loadRuntimeConfig(['--no-host-files']);
+  assert.equal(cfg.disableHostFiles, true);
+  assert.equal(cfg.disableResources, false);
+}));

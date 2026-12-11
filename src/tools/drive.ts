@@ -1,10 +1,7 @@
 import { z } from 'zod';
 import type { drive_v3 } from 'googleapis';
-import { existsSync, statSync, createReadStream } from 'fs';
 import { Readable } from 'stream';
-import { mkdtemp, readFile, writeFile, rm } from 'fs/promises';
-import { tmpdir } from 'os';
-import { basename, extname, join } from 'path';
+import { basename, extname } from 'path';
 import pdfLib from 'pdf-lib';
 const { PDFDocument } = pdfLib;
 import type { ToolDefinition, ToolContext, ToolResult } from '../types.js';
@@ -13,12 +10,13 @@ import { escapeDriveQuery, getMimeTypeFromFilename, isTextMime, TEXT_MIME_TYPES,
 import { downloadTextContent } from './text-content.js';
 import { toNodeReadable } from '../utils/streams.js';
 import { downloadDriveFile, GOOGLE_WORKSPACE_EXPORT_FORMATS } from '../download-file.js';
-import { getSecureTokenPath } from '../auth/utils.js';
+import { getSecureTokenPath, secureTokenFileExists } from '../auth/utils.js';
 import { SCOPE_ALIASES, SCOPE_PRESETS, resolveOAuthScopes, splitScopes } from '../auth/scopes.js';
 import { getActiveAuthMode, describeBypassedTokens, allAuthModeOverrideEnvVars, type ActiveAuthMode } from '../auth/externalAuth.js';
 import { getEffectiveIdentity, type EffectiveIdentity } from '../auth/identity.js';
 import { requestsProbeScope, runApiProbe, type ApiProbeResult } from './apiProbe.js';
 import { withRetry, UPLOAD_TIMEOUT_MS } from '../utils/retry.js';
+import { hostFileExists, hostFileSize, openHostFile, readHostFile, withScratchDir, type ScratchDir } from '../utils/hostFiles.js';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -133,10 +131,9 @@ const UploadFileSchema = z.object({
   parentFolderId: z.string().optional(),
   mimeType: z.string().optional(),
   convertToGoogleFormat: z.boolean().optional()
-}).refine(
-  (data) => !!data.localPath !== !!data.contentBase64,
-  { message: "Provide exactly one of localPath or contentBase64" }
-);
+});
+// "Exactly one content source" is checked in the handler, not refined here: the
+// message names the sources this server offers, and that depends on the context.
 
 const DownloadFileSchema = z.object({
   fileId: z.string().min(1, "File ID is required"),
@@ -213,8 +210,11 @@ const UploadPdfWithSplitSchema = z.object({
   namePrefix: z.string().optional(),
 });
 
-async function splitPdfIntoChunkFiles(localPath: string, maxPagesPerChunk: number): Promise<{ tempDir: string; files: string[] }> {
-  const sourceBytes = await readFile(localPath);
+/**
+ * Splits the PDF bytes into parts of at most maxPagesPerChunk pages, written to
+ * the scratch directory as part-1.pdf, part-2.pdf, … Returns their names.
+ */
+async function splitPdfIntoChunkFiles(sourceBytes: Buffer, maxPagesPerChunk: number, scratch: ScratchDir): Promise<string[]> {
   const source = await PDFDocument.load(sourceBytes);
   const pageCount = source.getPageCount();
 
@@ -222,7 +222,6 @@ async function splitPdfIntoChunkFiles(localPath: string, maxPagesPerChunk: numbe
     throw new Error('PDF contains no pages.');
   }
 
-  const tempDir = await mkdtemp(join(tmpdir(), 'gdrive-mcp-split-'));
   const files: string[] = [];
 
   for (let start = 0, part = 1; start < pageCount; start += maxPagesPerChunk, part++) {
@@ -232,12 +231,12 @@ async function splitPdfIntoChunkFiles(localPath: string, maxPagesPerChunk: numbe
     for (const page of pages) chunkDoc.addPage(page);
 
     const chunkBytes = await chunkDoc.save();
-    const chunkPath = join(tempDir, `part-${part}.pdf`);
-    await writeFile(chunkPath, chunkBytes);
-    files.push(chunkPath);
+    const chunkName = `part-${part}.pdf`;
+    await scratch.write(chunkName, chunkBytes);
+    files.push(chunkName);
   }
 
-  return { tempDir, files };
+  return files;
 }
 
 const GetRevisionsSchema = z.object({
@@ -567,14 +566,14 @@ export const toolDefinitions: ToolDefinition[] = [
   },
   {
     name: "uploadFile",
-    description: "Upload a file (any type: image, audio, video, PDF, etc.) to Google Drive, either from a local path on the server or from base64-encoded content. When fileId is provided, uploads the content as a new version of that existing file (in-place update) instead of creating a new file.",
+    description: "Upload a file (any type: image, audio, video, PDF, etc.) to Google Drive. When fileId is provided, uploads the content as a new version of that existing file (in-place update) instead of creating a new file.",
     inputSchema: {
       type: "object",
       properties: {
-        localPath: { type: "string", description: "Absolute path to the local file to upload (on the machine running this server). Provide either localPath or contentBase64." },
-        contentBase64: { type: "string", description: "Base64-encoded file content. Alternative to localPath for clients without access to the server's filesystem. Provide either localPath or contentBase64." },
+        localPath: { type: "string", description: "Absolute path to the local file to upload (on the machine running this server). Provide either this or contentBase64, not both. The Drive file name defaults to this file's name." },
+        contentBase64: { type: "string", description: "Base64-encoded file content, sent in the request itself. For a client that has no file on the server's filesystem to name." },
         fileId: { type: "string", description: "ID of an existing Drive file to update in place: the uploaded content becomes a new version of this file (same ID, revision history preserved). Omit to create a new file." },
-        name: { type: "string", description: "File name in Drive (defaults to local filename; required when creating a new file from contentBase64)" },
+        name: { type: "string", description: "File name in Drive (required when creating a new file from contentBase64)" },
         parentFolderId: { type: "string", description: "Parent folder ID or path (e.g., '/Work/Projects'). Creates folders if needed. Defaults to root. Not allowed with fileId (use moveItem to move a file)." },
         mimeType: { type: "string", description: "MIME type (auto-detected from extension if omitted)" },
         convertToGoogleFormat: { type: "boolean", description: "Convert uploaded file to Google Workspace format (e.g., .docx to Google Doc, .xlsx to Google Sheet, .pptx to Google Slides). Defaults to false. Not allowed with fileId." }
@@ -1644,6 +1643,16 @@ export async function handleTool(
       }
       const data = validation.data;
 
+      if (!!data.localPath === !!data.contentBase64) {
+        // Where server paths are denied the tool is listed without localPath,
+        // so the message must not send the caller looking for it.
+        return errorResponse(
+          ctx.hostFilesystem === 'allowed'
+            ? 'Provide exactly one of localPath or contentBase64'
+            : 'Provide contentBase64',
+        );
+      }
+
       if (data.fileId && data.convertToGoogleFormat) {
         return errorResponse('convertToGoogleFormat cannot be combined with fileId (in-place update).');
       }
@@ -1655,10 +1664,10 @@ export async function handleTool(
       let contentSize: number;
       if (data.localPath) {
         // Validate local file exists
-        if (!existsSync(data.localPath)) {
+        if (!hostFileExists(ctx, data.localPath)) {
           return errorResponse(`File not found: ${data.localPath}`);
         }
-        contentSize = statSync(data.localPath).size;
+        contentSize = hostFileSize(ctx, data.localPath);
       } else {
         // Node's base64 decoder silently drops invalid characters rather than
         // throwing, so validate the payload before decoding to avoid uploading
@@ -1670,7 +1679,7 @@ export async function handleTool(
         contentBuffer = Buffer.from(b64, 'base64');
         contentSize = contentBuffer.length;
       }
-      const mediaBody = () => contentBuffer ? Readable.from(contentBuffer) : createReadStream(data.localPath!);
+      const mediaBody = () => contentBuffer ? Readable.from(contentBuffer) : openHostFile(ctx, data.localPath!);
 
       const fileName = data.name || data.localPath?.split(/[\\/]/).pop() || '';
       if (!fileName && !data.fileId) {
@@ -1799,7 +1808,7 @@ export async function handleTool(
         return errorResponse(validation.error.errors[0].message);
       }
       const data = validation.data;
-      const downloadResult = await downloadDriveFile(ctx.getDrive(), data, ctx.log);
+      const downloadResult = await downloadDriveFile(ctx.getDrive(), data, ctx.log, ctx.hostFilesystem);
 
       return {
         content: [{
@@ -2179,7 +2188,7 @@ export async function handleTool(
       if (!validation.success) return errorResponse(validation.error.errors[0].message);
       const data = validation.data;
 
-      if (!existsSync(data.localPath)) return errorResponse(`File not found: ${data.localPath}`);
+      if (!hostFileExists(ctx, data.localPath)) return errorResponse(`File not found: ${data.localPath}`);
       const parentId = await ctx.resolveFolderId(data.parentFolderId);
 
       if (!data.split) {
@@ -2187,7 +2196,7 @@ export async function handleTool(
         const uploaded = await withRetry(
           (signal) => ctx.getDrive().files.create({
             requestBody: { name: fileName, parents: [parentId] },
-            media: { mimeType: 'application/pdf', body: createReadStream(data.localPath) },
+            media: { mimeType: 'application/pdf', body: openHostFile(ctx, data.localPath) },
             fields: 'id,name,webViewLink',
             supportsAllDrives: true,
           }, { signal }),
@@ -2205,20 +2214,18 @@ export async function handleTool(
       const maxPagesPerChunk = data.maxPagesPerChunk ?? 25;
       const baseName = data.namePrefix || basename(data.localPath, extname(data.localPath));
 
-      let tempDir: string | undefined;
-      try {
-        const splitResult = await splitPdfIntoChunkFiles(data.localPath, maxPagesPerChunk);
-        tempDir = splitResult.tempDir;
+      const sourceBytes = await readHostFile(ctx, data.localPath);
+      return withScratchDir('gdrive-mcp-split-', async (scratch) => {
+        const partNames = await splitPdfIntoChunkFiles(sourceBytes, maxPagesPerChunk, scratch);
 
         const uploadedParts: Array<{ id?: string | null; name?: string | null }> = [];
-        for (let i = 0; i < splitResult.files.length; i++) {
-          const partPath = splitResult.files[i];
+        for (let i = 0; i < partNames.length; i++) {
           const partName = `${baseName}-part-${i + 1}.pdf`;
 
           const uploaded = await withRetry(
             (signal) => ctx.getDrive().files.create({
               requestBody: { name: partName, parents: [parentId] },
-              media: { mimeType: 'application/pdf', body: createReadStream(partPath) },
+              media: { mimeType: 'application/pdf', body: scratch.open(partNames[i]) },
               fields: 'id,name,webViewLink',
               supportsAllDrives: true,
             }, { signal }),
@@ -2231,18 +2238,15 @@ export async function handleTool(
         }
 
         const lines = uploadedParts.map((p, idx) => `- part ${idx + 1}: ${p.name} (ID: ${p.id})`);
-        return {
+        const result: ToolResult = {
           content: [{
             type: 'text',
             text: `Uploaded split PDF into ${uploadedParts.length} part(s) using maxPagesPerChunk=${maxPagesPerChunk}\n${lines.join('\n')}`,
           }],
           isError: false,
         };
-      } finally {
-        if (tempDir) {
-          await rm(tempDir, { recursive: true, force: true });
-        }
-      }
+        return result;
+      });
     }
 
     case "getRevisions": {
@@ -2410,7 +2414,7 @@ export async function handleTool(
       if (!validation.success) return errorResponse(validation.error.errors[0].message);
       const { checkApis = false } = validation.data;
       const tokenPath = getSecureTokenPath();
-      const tokenFileExists = existsSync(tokenPath);
+      const tokenFileExists = secureTokenFileExists();
       let scopeStatus: ReturnType<typeof resolveScopeStatus>;
       try {
         scopeStatus = resolveScopeStatus(ctx);

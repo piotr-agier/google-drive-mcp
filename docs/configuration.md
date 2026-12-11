@@ -21,6 +21,7 @@ CLI arguments take priority over their environment-variable equivalents. Authent
 | `--team` | off | Enable multi-user team mode; requires HTTP |
 | `--issuer-url <url>` | — | Public HTTPS issuer URL required by team mode; HTTP is accepted only for localhost |
 | `--no-resources[=<bool>]` | false | Disable `gdrive:///` resources while leaving tools enabled; an explicit false value re-enables resources |
+| `--no-host-files[=<bool>]` | false | Refuse every tool input that names a path on the server's own disk: hides `uploadPdfWithSplit`, `downloadFile`, `insertLocalImage` and `insertSlidesLocalImage`, and drops the path argument from `uploadFile` and `replaceSlideImage`. Set it on a [hosted single-identity deployment](deployment.md#hosted-single-identity-deployments). An explicit false value re-enables the paths; any other value keeps them off. Team mode refuses them regardless |
 | `--api-timeout=<ms>` | `120000` | Per-attempt timeout; `0` disables it |
 | `--token-refresh-timeout=<ms>` | `15000` | Per-attempt timeout for an OAuth access-token refresh; `0` disables it |
 | `--retry-max=<n>` | `3` | Maximum retry attempts on retryable errors (429, 503, 504, timeouts, and network failures); `0` disables retries |
@@ -72,6 +73,7 @@ Supported scope aliases are `drive`, `drive.file`, `drive.readonly`, `documents`
 | Variable | Default | Description |
 |---|---:|---|
 | `GOOGLE_DRIVE_MCP_DISABLE_RESOURCES` | false | Disable MCP resources; accepts `1/0`, `true/false`, `yes/no`, or `on/off` |
+| `GOOGLE_DRIVE_MCP_DISABLE_HOST_FILES` | false | Fallback for `--no-host-files`; accepts the same values |
 | `GOOGLE_DRIVE_MCP_API_TIMEOUT` | `120000` | Fallback for `--api-timeout` |
 | `GOOGLE_DRIVE_MCP_TOKEN_REFRESH_TIMEOUT` | `15000` | Fallback for `--token-refresh-timeout` |
 | `GOOGLE_DRIVE_MCP_RETRY_MAX` | `3` | Fallback for `--retry-max` |

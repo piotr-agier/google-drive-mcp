@@ -1,6 +1,6 @@
-import { existsSync, createReadStream } from 'fs';
 import { basename, extname } from 'path';
 import type { ToolContext } from '../types.js';
+import { hostFileExists, openHostFile } from './hostFiles.js';
 
 const MIME_BY_EXT: { [ext: string]: string } = {
   '.jpg': 'image/jpeg',
@@ -24,7 +24,7 @@ export async function uploadImageToDrive(
 ): Promise<UploadedImage> {
   const { parentFolderId, makePublic = false } = options;
 
-  if (!existsSync(localFilePath)) {
+  if (!hostFileExists(ctx, localFilePath)) {
     throw new Error(`Image file not found: ${localFilePath}`);
   }
 
@@ -42,7 +42,7 @@ export async function uploadImageToDrive(
 
   const uploadResponse = await drive.files.create({
     requestBody,
-    media: { mimeType, body: createReadStream(localFilePath) },
+    media: { mimeType, body: openHostFile(ctx, localFilePath) },
     fields: 'id,webViewLink,webContentLink',
     supportsAllDrives: true,
   });

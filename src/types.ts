@@ -24,6 +24,8 @@ export interface ToolDefinition {
   inputSchema: Record<string, unknown>;
 }
 
+export type HostFilesystemAccess = 'allowed' | 'denied';
+
 export interface ToolContext {
   // Back-compat: resolves to the active (default) account's client.
   // New handlers should prefer `resolveAccount` + `getDriveFor` / `googleFor`.
@@ -45,6 +47,14 @@ export interface ToolContext {
    * human-readable email is stamped onto payloads by `ctx.log` itself rather
    * than stored here. */
   userId?: string;
+
+  /** Whether a tool may read or write a path the caller names on the server's
+   * own filesystem. 'allowed' where the server runs for the person who owns
+   * the machine (stdio, HTTP on a loopback bind). 'denied' where the caller is
+   * remote and the server's disk is not theirs: always in team mode, and in
+   * any other mode when the operator sets --no-host-files. Enforced by
+   * src/utils/hostFiles.ts, which treats anything but 'allowed' as denied. */
+  hostFilesystem: HostFilesystemAccess;
 
   // Multi-account surface (Phase 1: present on context but not yet consumed by tool
   // handlers — resolver always targets the sole default account).

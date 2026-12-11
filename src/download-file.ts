@@ -1,6 +1,8 @@
-import { createWriteStream, existsSync, renameSync, statSync, unlinkSync } from 'fs';
+import { createWriteStream, existsSync, lstatSync, renameSync, statSync, unlinkSync } from 'fs';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'path';
 import { pipeline } from 'stream/promises';
+import type { HostFilesystemAccess } from './types.js';
+import { assertHostFilesystem } from './utils/hostFiles.js';
 
 export const GOOGLE_WORKSPACE_EXPORT_FORMATS: Record<string, Record<string, string>> = {
   'application/vnd.google-apps.document': {
@@ -94,6 +96,21 @@ function isPathWithinDirectory(targetPath: string, directoryPath: string): boole
   return relativePath === '' || (!relativePath.startsWith('..') && !isAbsolute(relativePath));
 }
 
+/**
+ * Whether anything is at the path, without following a final symlink: a
+ * dangling symlink exists here, where existsSync would say it does not.
+ */
+function entryExists(path: string): boolean {
+  try {
+    lstatSync(path);
+    return true;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return false;
+    throw err;
+  }
+}
+
 function resolveWorkspaceExport(
   driveMimeType: string,
   args: DownloadFileArgs,
@@ -141,7 +158,13 @@ export async function downloadDriveFile(
   drive: DriveLike,
   args: DownloadFileArgs,
   log: (message: string, data?: unknown) => void,
+  access: HostFilesystemAccess,
 ): Promise<DownloadFileResult> {
+  // Writing to the server's disk is only for a server running for the person
+  // who owns the machine (never team mode, never under --no-host-files);
+  // refuse before anything else, Drive calls included.
+  assertHostFilesystem(access);
+
   if (!isAbsolute(args.localPath)) {
     throw new Error('localPath must be an absolute path');
   }
@@ -199,7 +222,9 @@ export async function downloadDriveFile(
     }
   }
 
-  const targetExists = existsSync(resolvedPath);
+  // lstat, not existsSync: a symlink at the target, dangling or not, counts as
+  // an existing file, so it is never written through.
+  const targetExists = entryExists(resolvedPath);
   if (targetExists && !overwrite) {
     throw new Error(`File already exists at ${resolvedPath}. Set overwrite: true to replace it.`);
   }
@@ -218,7 +243,15 @@ export async function downloadDriveFile(
     : await drive.files.get({ fileId: args.fileId, alt: 'media', supportsAllDrives: true }, { responseType: 'stream' });
 
   const writePath = overwrite && targetExists ? buildTempPath(resolvedPath) : resolvedPath;
-  const dest = createWriteStream(writePath);
+  // 'wx' (O_CREAT | O_EXCL) creates a new file or fails: anything that appeared
+  // at the path since the check above, a symlink included, makes the open fail
+  // instead of being followed. An overwrite writes a fresh temp file and
+  // renames it over the target, which replaces a symlink rather than its target.
+  const dest = createWriteStream(writePath, { flags: 'wx' });
+  let created = false;
+  dest.once('open', () => {
+    created = true;
+  });
 
   try {
     await pipeline(response.data, dest);
@@ -226,10 +259,20 @@ export async function downloadDriveFile(
       renameSync(writePath, resolvedPath);
     }
   } catch (downloadErr) {
-    try {
-      unlinkSync(writePath);
-    } catch {
-      // Ignore cleanup errors.
+    // Remove only a file this call created; on EEXIST the entry belongs to someone else.
+    if (created) {
+      try {
+        unlinkSync(writePath);
+      } catch {
+        // Ignore cleanup errors.
+      }
+    }
+    if ((downloadErr as NodeJS.ErrnoException).code === 'EEXIST' && writePath === resolvedPath) {
+      throw new Error(
+        overwrite
+          ? `A file appeared at ${resolvedPath} during the download; nothing was written. Retry to replace it.`
+          : `File already exists at ${resolvedPath}. Set overwrite: true to replace it.`,
+      );
     }
     throw downloadErr;
   }

@@ -1,3 +1,7 @@
+# check=skip=SecretsUsedInArgOrEnv
+# The check above flags the two ENV lines below by name ("CREDENTIALS",
+# "TOKEN"). They hold file paths, not secrets, and this file has no ARG.
+
 # Build stage: compile the TypeScript sources inside the image, so the result
 # never depends on a dist/ directory built on the host.
 FROM node:22-slim AS build

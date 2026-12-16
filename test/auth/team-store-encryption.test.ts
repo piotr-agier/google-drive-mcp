@@ -5,7 +5,7 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 
-import { FileTeamStore } from '../../src/auth/team/fileStore.js';
+import { FileTeamStore, TeamStoreFormatError } from '../../src/auth/team/fileStore.js';
 import {
   parseStoreKey,
   TeamStoreCipher,
@@ -270,6 +270,60 @@ test('a running server does not overwrite a store that its key does not open', a
     await running.upsertUser(makeUser('carol'));
     assertNoGoogleToken(await fs.readFile(filePath, 'utf-8'));
   });
+});
+
+test('a running server without a key does not overwrite a store another instance encrypted', async () => {
+  await withStorePath(async (filePath) => {
+    const running = await openStore(filePath);
+    await running.upsertUser(makeUser('alice'));
+
+    // A deploy that sets the key starts a second instance before this one stops.
+    let keyed!: FileTeamStore;
+    await captureLog(async () => {
+      keyed = await openStore(filePath, makeCipher(newKey()));
+    });
+    await keyed.upsertUser(makeUser('bob'));
+    const encrypted = await fs.readFile(filePath, 'utf-8');
+    assertNoGoogleToken(encrypted);
+
+    await assert.rejects(() => running.upsertUser(makeUser('carol')), TeamStoreKeyError);
+    assert.equal(await fs.readFile(filePath, 'utf-8'), encrypted);
+  });
+});
+
+test('a running server does not overwrite a store in a format it does not read', async () => {
+  for (const cipher of [undefined, makeCipher(newKey())]) {
+    await withStorePath(async (filePath) => {
+      const running = await openStore(filePath, cipher);
+      await running.upsertUser(makeUser('alice'));
+      const current = JSON.parse(await fs.readFile(filePath, 'utf-8'));
+
+      // What a later release might write, with this one still running next to it.
+      const unreadable = [
+        { ...current, version: 3 },
+        { ...current, version: 2, encryption: { algorithm: 'a-later-algorithm', keyId: 'k' } },
+      ];
+      for (const file of unreadable) {
+        const content = JSON.stringify(file);
+        await fs.writeFile(filePath, content);
+        await assert.rejects(
+          () => running.upsertUser(makeUser('bob')),
+          (err: Error) => {
+            assert.ok(err instanceof TeamStoreFormatError, `unexpected error: ${err}`);
+            assert.match(err.message, new RegExp(`version ${file.version}\\b.*left untouched`));
+            return true;
+          },
+        );
+        assert.equal(await fs.readFile(filePath, 'utf-8'), content);
+      }
+      assert.equal(await running.getUser('bob'), undefined, 'a refused write changes nothing');
+
+      // Content that is no store at all is still replaced, as it always was.
+      await fs.writeFile(filePath, JSON.stringify({ unrelated: true }));
+      await running.upsertUser(makeUser('bob'));
+      assert.deepEqual(Object.keys(JSON.parse(await fs.readFile(filePath, 'utf-8')).users), ['alice', 'bob']);
+    });
+  }
 });
 
 test('a cleartext store restored under a running server is encrypted by the next write', async () => {

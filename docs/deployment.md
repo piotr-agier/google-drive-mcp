@@ -203,12 +203,14 @@ openssl rand -base64 32
 ```
 
 - **Existing stores are taken over.** Stop the server, set the key and start it again. The store is encrypted during startup and nobody has to sign in again. Copies made before that still hold the tokens in cleartext, so delete old backups and snapshots, and any `team-store.json.corrupt-*` or `team-store.json.tmp.*` file next to the store. If such a copy may already have leaked, encrypting the store does not help: have members revoke the app and reconnect.
+- **Upgrade first, then set the key.** Some platforms start the new instance before the old one has stopped (Cloud Run does on every deploy). If that deploy both upgrades from 2.15.0 or older and sets the key, the old instance overwrites the encrypted store with its cleartext copy on its next write, and sign-ins made in between are lost. Deploy the new release without a key, wait until no older instance is running, then set the key in a second deploy. An instance of this release without the key refuses to write to an encrypted store, so that second deploy is safe.
 - **A missing or wrong key stops the server from starting**, and the store is left as it is. The message shows the id of the key the store needs; the id is a fingerprint and does not reveal the key.
 - **Keep a copy of the key.** If it is lost, the tokens cannot be recovered: delete the store, and every member signs in again.
+- **An encrypted store cannot be turned back into a cleartext one.** Removing the key stops the server from starting, like a wrong key. To run without encryption again, delete the store, and every member signs in again.
 - **To change the key**, set `MCP_TEAM_STORE_PREVIOUS_KEY` to the old key and `MCP_TEAM_STORE_KEY` to the new one, then restart. The store is re-encrypted during startup, the log says so, and `MCP_TEAM_STORE_PREVIOUS_KEY` can be removed. Copies made earlier still open with the old key.
 - **Going back to a release without encryption** (2.15.0 or older) does not work with an encrypted store. That release sets the file aside as `team-store.json.corrupt-*` and starts empty. To undo it, stop the server, put the file back and start the newer release with the key.
 
-Only the Google refresh and access tokens are encrypted. Member email addresses, registered clients and the hashes of MCP tokens stay readable. The encryption also does not protect against someone who can read the server's environment or memory, or who can write to the store file.
+Only the Google refresh and access tokens are encrypted. Member email addresses, registered clients (their client secrets included) and the hashes of MCP tokens stay readable. The encryption also does not protect against someone who can read the server's environment or memory, or who can write to the store file.
 
 ### Security notes
 

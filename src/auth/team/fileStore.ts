@@ -119,6 +119,25 @@ function looksLikeStoreFile(parsed: unknown): parsed is TeamStoreFile {
   );
 }
 
+/** The file is a store in a format this release does not read: one from a newer
+ * release, or version 2 with an encryption header it does not know. Like a
+ * store the keys do not open, it is intact and must not be replaced. */
+export class TeamStoreFormatError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'TeamStoreFormatError';
+  }
+}
+
+/** The format version of a store file this release does not read, if `parsed`
+ * is one. A file without a later version number is not: it is something else
+ * that ended up at the store's path. */
+function unreadableStoreVersion(parsed: unknown): number | undefined {
+  if (typeof parsed !== 'object' || parsed === null || looksLikeStoreFile(parsed)) return undefined;
+  const { version } = parsed as Record<string, unknown>;
+  return typeof version === 'number' && version > 1 ? version : undefined;
+}
+
 export class FileTeamStore extends InMemoryTeamStore {
   private writeQueue: Promise<unknown> = Promise.resolve();
   private tmpSeq = 0;
@@ -310,6 +329,15 @@ export class FileTeamStore extends InMemoryTeamStore {
       const parsed = JSON.parse(content) as unknown;
       if (looksLikeStoreFile(parsed)) {
         this.loadSections(this.decrypt(parsed));
+        return;
+      }
+      const version = unreadableStoreVersion(parsed);
+      if (version !== undefined) {
+        throw new TeamStoreFormatError(
+          `Team store at ${this.filePath} is in a format this release does not read ` +
+            `(version ${version}), so it was probably written by a newer release. Run one ` +
+            'release against a store at a time. The file was left untouched.',
+        );
       }
       // Foreign-shaped content: keep the in-memory state — a queued write must
       // not be derailed by a transient bad read.
@@ -319,9 +347,10 @@ export class FileTeamStore extends InMemoryTeamStore {
         this.loadSections({ clients: {}, users: {}, accessTokens: {}, refreshTokens: {} });
         return;
       }
-      // Another process put a store here that these keys do not open. Fail the
-      // write: going on would replace it with our older state.
-      if (err instanceof TeamStoreKeyError) throw err;
+      // Another process put a store here that these keys do not open, or that
+      // this release does not read. Fail the write: going on would replace it
+      // with our older state.
+      if (err instanceof TeamStoreKeyError || err instanceof TeamStoreFormatError) throw err;
       console.error(
         `TeamStore: could not re-read ${this.filePath} before write; keeping in-memory state. ` +
           `(${describeErrorForLog(err)})`,

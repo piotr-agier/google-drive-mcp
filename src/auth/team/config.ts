@@ -13,6 +13,12 @@ import {
 } from '../externalAuth.js';
 import { resolveOAuthScopes, USERINFO_SCOPES } from '../scopes.js';
 import { getSecureTokenPath } from '../utils.js';
+import {
+  parseStoreKey,
+  STORE_KEY_ENV,
+  STORE_PREVIOUS_KEY_ENV,
+  type TeamStoreKeys,
+} from './storeCipher.js';
 
 export const GOOGLE_CALLBACK_PATH = '/oauth/google/callback';
 
@@ -28,6 +34,8 @@ export interface TeamConfig {
   tokenTtlMs: number;
   store: 'memory' | 'file';
   storePath: string;
+  /** Keys encrypting Google tokens in the file store; undefined = cleartext. */
+  storeKeys?: TeamStoreKeys;
   /** Express `trust proxy` hop count; undefined = not behind a proxy. */
   trustProxy?: number;
   /** Host-header allowlist for createMcpExpressApp (issuer hostname + extras). */
@@ -47,6 +55,27 @@ function splitCsv(value: string | undefined): string[] {
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean);
+}
+
+function loadStoreKeys(env: NodeJS.ProcessEnv): TeamStoreKeys | undefined {
+  const current = env[STORE_KEY_ENV];
+  // A blank previous key is the same as none: a store that still needs it is
+  // refused at startup. A blank current key is not, as it would quietly leave
+  // the store in cleartext for an operator who believes it is encrypted.
+  const previous = env[STORE_PREVIOUS_KEY_ENV]?.trim() || undefined;
+  if (current === undefined) {
+    if (previous !== undefined) {
+      throw new Error(
+        `${STORE_PREVIOUS_KEY_ENV} is set without ${STORE_KEY_ENV}. Set ${STORE_KEY_ENV} to the ` +
+          'key the store should be encrypted with from now on.',
+      );
+    }
+    return undefined;
+  }
+  return {
+    current: parseStoreKey(current, STORE_KEY_ENV),
+    previous: previous === undefined ? undefined : parseStoreKey(previous, STORE_PREVIOUS_KEY_ENV),
+  };
 }
 
 /**
@@ -176,6 +205,7 @@ export function loadTeamConfig(opts: {
     tokenTtlMs: tokenTtlSeconds * 1000,
     store,
     storePath,
+    storeKeys: loadStoreKeys(env),
     trustProxy,
     allowedHosts,
     // Userinfo scopes are mandatory in team mode: sub/email ARE the identity.

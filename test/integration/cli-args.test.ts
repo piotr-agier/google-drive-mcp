@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 
 import { allAuthModeOverrideEnvVars } from '../../src/auth/externalAuth.js';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -223,5 +224,52 @@ describe('Team mode CLI validation', () => {
     assert.match(result.stderr, /Team mode enabled/);
     assert.match(result.stderr, /register this redirect URI/);
     assert.match(result.stderr, /oauth\/google\/callback/);
+  });
+
+  it('a store key encrypts the store, which then needs that key to start', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gdrive-mcp-cli-'));
+    const storePath = join(dir, 'team-store.json');
+    const key = randomBytes(32).toString('base64');
+    const start = (port: string, env: Record<string, string>) =>
+      run(
+        ['--team', '--transport', 'http', '--port', port, '--issuer-url', `http://127.0.0.1:${port}`],
+        {
+          MCP_TEAM_STORE_PATH: storePath,
+          GOOGLE_DRIVE_MCP_CLIENT_ID: 'cid.apps.googleusercontent.com',
+          GOOGLE_DRIVE_MCP_CLIENT_SECRET: 'csecret',
+          ...env,
+        },
+        /listening on/,
+      );
+    try {
+      const cleartext = await start('18931', {});
+      assert.match(cleartext.stderr, /Google tokens in cleartext/);
+      assert.match(cleartext.stderr, /Warning: MCP_TEAM_STORE_KEY is unset/);
+
+      const encrypted = await start('18932', { MCP_TEAM_STORE_KEY: key });
+      assert.match(encrypted.stderr, /Google tokens encrypted/);
+      assert.doesNotMatch(encrypted.stderr, /Warning: MCP_TEAM_STORE_KEY is unset/);
+      assert.equal(JSON.parse(readFileSync(storePath, 'utf8')).version, 2);
+
+      const missing = await start('18933', {});
+      assert.equal(missing.exitCode, 1);
+      assert.match(missing.stderr, /is encrypted, but MCP_TEAM_STORE_KEY is not set/);
+
+      const otherKey = randomBytes(32).toString('base64');
+      const wrong = await start('18934', { MCP_TEAM_STORE_KEY: otherKey });
+      assert.equal(wrong.exitCode, 1);
+      assert.match(wrong.stderr, /is encrypted with a different key/);
+
+      const invalid = await start('18935', { MCP_TEAM_STORE_KEY: 'hunter2' });
+      assert.equal(invalid.exitCode, 1);
+      assert.match(invalid.stderr, /Team mode configuration error: Invalid MCP_TEAM_STORE_KEY/);
+
+      const output = [cleartext, encrypted, missing, wrong, invalid].map((r) => r.stdout + r.stderr).join('');
+      for (const secret of [key, otherKey, 'hunter2']) {
+        assert.ok(!output.includes(secret), 'a key must never be printed');
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

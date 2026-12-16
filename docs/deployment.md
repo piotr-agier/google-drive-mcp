@@ -183,6 +183,8 @@ google-drive-mcp start --transport http --host 0.0.0.0 --port 3100 \
 | `MCP_TEAM_TOKEN_TTL` | — | `3600` | Access-token lifetime in seconds (60–86400) |
 | `MCP_TEAM_STORE` | — | `file` | `file` or `memory`. The file store survives restarts; the memory store forces re-consent on every restart |
 | `MCP_TEAM_STORE_PATH` | — | `<config dir>/team-store.json` | Location of the persistent store |
+| `MCP_TEAM_STORE_KEY` | — | unset (cleartext) | **Recommended.** Encrypts members' Google tokens in the file store: a random 32-byte key as base64 or hex. See [Encrypting the token store](#encrypting-the-token-store) |
+| `MCP_TEAM_STORE_PREVIOUS_KEY` | — | unset | The key being replaced, set only while changing `MCP_TEAM_STORE_KEY` |
 | `MCP_TRUST_PROXY` | — | unset | **Recommended whenever the server is behind a reverse proxy** (Cloud Run/nginx/tunnel): trusted hop count (`1` for a single proxy). Without it, per-user rate limiting collapses to one shared bucket and the proxy's `X-Forwarded-For` header makes the rate limiter log an `ERR_ERL_UNEXPECTED_X_FORWARDED_FOR` error |
 | `MCP_HTTP_ALLOWED_HOSTS` | — | issuer hostname | Extra allowed `Host` header values |
 
@@ -190,9 +192,27 @@ Team mode is mutually exclusive with service-account and external-token modes, n
 
 Team mode also never reads or writes a file on the server's own disk on a member's behalf: that disk belongs to the deployment, not to the member. `uploadPdfWithSplit`, `downloadFile`, `insertLocalImage` and `insertSlidesLocalImage` are not offered, and `uploadFile` and `replaceSlideImage` are offered without their server-path argument (`localPath`, `localImagePath`). Members upload by sending the content as `contentBase64` to `uploadFile`, and insert images by URL. See [Paths on the server](tools.md#paths-on-the-server).
 
+### Encrypting the token store
+
+Without a key, `team-store.json` holds every member's Google refresh token in cleartext, so a copied file, a leaked backup or a volume snapshot gives access to all of their accounts. With `MCP_TEAM_STORE_KEY` set, the server encrypts the Google tokens (AES-256-GCM), and the file is of no use for that without the key.
+
+Generate a key and pass it to the server from your secret manager. Keep it apart from the store: a key on the same volume, or in the same backup, protects nothing.
+
+```bash
+openssl rand -base64 32
+```
+
+- **Existing stores are taken over.** Stop the server, set the key and start it again. The store is encrypted during startup and nobody has to sign in again. Copies made before that still hold the tokens in cleartext, so delete old backups and snapshots, and any `team-store.json.corrupt-*` or `team-store.json.tmp.*` file next to the store. If such a copy may already have leaked, encrypting the store does not help: have members revoke the app and reconnect.
+- **A missing or wrong key stops the server from starting**, and the store is left as it is. The message shows the id of the key the store needs; the id is a fingerprint and does not reveal the key.
+- **Keep a copy of the key.** If it is lost, the tokens cannot be recovered: delete the store, and every member signs in again.
+- **To change the key**, set `MCP_TEAM_STORE_PREVIOUS_KEY` to the old key and `MCP_TEAM_STORE_KEY` to the new one, then restart. The store is re-encrypted during startup, the log says so, and `MCP_TEAM_STORE_PREVIOUS_KEY` can be removed. Copies made earlier still open with the old key.
+- **Going back to a release without encryption** (2.15.0 or older) does not work with an encrypted store. That release sets the file aside as `team-store.json.corrupt-*` and starts empty. To undo it, stop the server, put the file back and start the newer release with the key.
+
+Only the Google refresh and access tokens are encrypted. Member email addresses, registered clients and the hashes of MCP tokens stay readable. The encryption also does not protect against someone who can read the server's environment or memory, or who can write to the store file.
+
 ### Security notes
 
-- **`team-store.json` is the deployment's most sensitive file.** It holds every member's Google refresh token (necessarily in cleartext — they must be replayed to Google) plus registered clients; MCP tokens are stored only as SHA-256 hashes. It is written with mode `0600` — protect the volume accordingly.
+- **`team-store.json` is the deployment's most sensitive file.** It holds every member's Google refresh token, in cleartext unless you [set a key](#encrypting-the-token-store), plus registered clients; MCP tokens are stored only as SHA-256 hashes. It is written with mode `0600` — protect the volume accordingly, with or without a key.
 - **TLS is required.** Run behind a reverse proxy that terminates https for the issuer URL; the issuer must be https (enforced at startup, localhost excepted for development). When you do, set `MCP_TRUST_PROXY` to the number of proxy hops (`1` for a single proxy) so per-user rate limiting and client-IP handling stay correct — the server logs a startup warning if it is left unset with a non-localhost issuer.
 - **Every authorization shows a Google consent screen** (`prompt=consent`). This is deliberate: with one Google client serving dynamically registered MCP clients, silent re-consent would let a malicious registered client mint tokens for anyone who clicks a link.
 - **Single process assumption.** In-flight sign-ins and authorization codes live in memory, and the file store serializes writes per process — run exactly one instance (e.g. Cloud Run `--max-instances=1`). On platforms with ephemeral filesystems, mount a volume for `MCP_TEAM_STORE_PATH` or members re-consent after every redeploy.

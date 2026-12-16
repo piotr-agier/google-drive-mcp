@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createSecretKey, randomBytes } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -7,6 +8,7 @@ import * as path from 'node:path';
 import type { OAuthClientInformationFull } from '@modelcontextprotocol/sdk/shared/auth.js';
 import { InMemoryTeamStore } from '../../src/auth/team/memoryStore.js';
 import { FileTeamStore } from '../../src/auth/team/fileStore.js';
+import { TeamStoreCipher } from '../../src/auth/team/storeCipher.js';
 import {
   AccessTokenRecord,
   AuthorizationCodeRecord,
@@ -19,7 +21,8 @@ import {
 } from '../../src/auth/team/types.js';
 
 // ---------------------------------------------------------------------------
-// TeamStore contract suite, run against both implementations. The single-use
+// TeamStore contract suite, run against both implementations, the file store
+// with and without encryption (see team-store-encryption.test.ts). The single-use
 // consume* semantics are the core security property: exactly one of N
 // concurrent callers may receive a pending authorization or code.
 // ---------------------------------------------------------------------------
@@ -35,6 +38,21 @@ interface StoreFactory {
   create: (caps?: Partial<TeamStoreCaps>) => Promise<StoreHandle>;
 }
 
+async function createFileStore(
+  caps?: Partial<TeamStoreCaps>,
+  cipher?: TeamStoreCipher,
+): Promise<StoreHandle> {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'gdrive-mcp-teamstore-'));
+  const filePath = path.join(dir, 'team-store.json');
+  const store = new FileTeamStore(filePath, { caps, cipher });
+  await store.init();
+  return {
+    store,
+    filePath,
+    cleanup: async () => fs.rm(dir, { recursive: true, force: true }),
+  };
+}
+
 const factories: StoreFactory[] = [
   {
     name: 'InMemoryTeamStore',
@@ -46,17 +64,12 @@ const factories: StoreFactory[] = [
   },
   {
     name: 'FileTeamStore',
-    create: async (caps) => {
-      const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'gdrive-mcp-teamstore-'));
-      const filePath = path.join(dir, 'team-store.json');
-      const store = new FileTeamStore(filePath, { caps });
-      await store.init();
-      return {
-        store,
-        filePath,
-        cleanup: async () => fs.rm(dir, { recursive: true, force: true }),
-      };
-    },
+    create: (caps) => createFileStore(caps),
+  },
+  {
+    name: 'FileTeamStore (encrypted)',
+    create: (caps) =>
+      createFileStore(caps, new TeamStoreCipher({ current: createSecretKey(randomBytes(32)) })),
   },
 ];
 

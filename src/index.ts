@@ -1170,6 +1170,10 @@ Environment Variables:
   MCP_TEAM_TOKEN_TTL                    Access-token lifetime in seconds, 60-86400 (default: 3600)
   MCP_TEAM_STORE                        Token store backend: file or memory (default: file)
   MCP_TEAM_STORE_PATH                   Store file path (default: <config dir>/team-store.json)
+  MCP_TEAM_STORE_KEY                    Encrypts members' Google tokens in the store file: a random
+                                        32-byte key as base64 or hex, e.g. from openssl rand -base64 32
+                                        (default: unset — tokens are stored in cleartext)
+  MCP_TEAM_STORE_PREVIOUS_KEY           The key being replaced, while changing MCP_TEAM_STORE_KEY
   MCP_TRUST_PROXY                       Trusted reverse-proxy hop count, e.g. 1 on Cloud Run
                                         (default: unset — direct connections)
   MCP_HTTP_ALLOWED_HOSTS                Extra Host-header allowlist entries besides the issuer host
@@ -1780,11 +1784,23 @@ async function startHttpTransport(args: CliArgs): Promise<void> {
           `  Issuer:          ${teamConfig.issuerUrl.href}\n` +
           `  Google callback: ${teamConfig.googleRedirectUri} (register this redirect URI)\n` +
           `  AS metadata:     ${new URL('/.well-known/oauth-authorization-server', teamConfig.issuerUrl).href}\n` +
-          `  Store:           ${teamConfig.store === 'file' ? teamConfig.storePath : 'in-memory'}\n` +
+          `  Store:           ${
+            teamConfig.store === 'file'
+              ? `${teamConfig.storePath} (Google tokens ${teamConfig.storeKeys ? 'encrypted' : 'in cleartext'})`
+              : 'in-memory'
+          }\n` +
           (teamConfig.allowedDomains.length > 0
             ? `  Allowed domains: ${teamConfig.allowedDomains.join(', ')}\n`
             : '  Allowed domains: (any Google account)\n'),
       );
+      if (teamConfig.store === 'file' && !teamConfig.storeKeys) {
+        console.error(
+          "Warning: MCP_TEAM_STORE_KEY is unset, so members' Google refresh tokens are stored in " +
+            'cleartext and anyone who can read the store file or a backup of it can use them. Set it to ' +
+            'a key from `openssl rand -base64 32`, kept apart from the store; the existing store is ' +
+            'encrypted on the next start and nobody has to sign in again.',
+        );
+      }
       // Team mode is designed to sit behind an https-terminating reverse proxy.
       // Without `trust proxy`, express-rate-limit rejects the proxy's
       // X-Forwarded-For header (ERR_ERL_UNEXPECTED_X_FORWARDED_FOR) and per-user

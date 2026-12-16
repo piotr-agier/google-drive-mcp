@@ -100,6 +100,8 @@ Supported scope aliases are `drive`, `drive.file`, `drive.readonly`, `documents`
 | `MCP_TEAM_TOKEN_TTL` | `3600` | Access-token lifetime in seconds, from 60 through 86400 |
 | `MCP_TEAM_STORE` | `file` | `file` or `memory` |
 | `MCP_TEAM_STORE_PATH` | config-directory `team-store.json` | Persistent team-store path |
+| `MCP_TEAM_STORE_KEY` | unset (cleartext) | Random 32-byte key, as base64 or hex, that [encrypts members' Google tokens](deployment.md#encrypting-the-token-store) in the file store |
+| `MCP_TEAM_STORE_PREVIOUS_KEY` | unset | The key being replaced, set only while changing `MCP_TEAM_STORE_KEY` |
 | `MCP_TRUST_PROXY` | unset | Number of trusted reverse-proxy hops |
 
 ## Service account mode

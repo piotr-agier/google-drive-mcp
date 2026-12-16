@@ -14,6 +14,7 @@ import { FileTeamStore } from './fileStore.js';
 import { GoogleIdp, GoogleIdpClient } from './googleIdp.js';
 import { InMemoryTeamStore } from './memoryStore.js';
 import { TeamOAuthProvider } from './provider.js';
+import { TeamStoreCipher } from './storeCipher.js';
 import type { TokenRefreshConfig } from '../tokenRefresh.js';
 import type { TeamStore } from './types.js';
 
@@ -43,13 +44,18 @@ export interface TeamRuntimeOverrides {
   tokenRefresh?: TokenRefreshConfig;
 }
 
+function createStore(config: TeamConfig): TeamStore {
+  if (config.store === 'memory') return new InMemoryTeamStore();
+  return new FileTeamStore(config.storePath, {
+    cipher: config.storeKeys && new TeamStoreCipher(config.storeKeys),
+  });
+}
+
 export async function createTeamRuntime(
   config: TeamConfig,
   overrides: TeamRuntimeOverrides = {},
 ): Promise<TeamRuntime> {
-  const store =
-    overrides.store ??
-    (config.store === 'file' ? new FileTeamStore(config.storePath) : new InMemoryTeamStore());
+  const store = overrides.store ?? createStore(config);
   await store.init();
 
   let idp = overrides.idp;

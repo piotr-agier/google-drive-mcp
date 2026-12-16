@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test, { after, before } from 'node:test';
+import { randomBytes } from 'node:crypto';
 
 import { loadTeamConfig } from '../../src/auth/team/config.js';
 import { clearAuthModeOverrides } from '../helpers/env.js';
@@ -98,4 +99,59 @@ test('team mode names the access token when that is the one set', () => {
   } finally {
     overrides.restore();
   }
+});
+
+test('the store key is optional, and is read as base64, base64url or hex', () => {
+  assert.equal(loadTeamConfig({ transport: 'http', env: makeEnv() }).storeKeys, undefined);
+
+  const raw = randomBytes(32);
+  const base64 = raw.toString('base64');
+  const spellings = [base64, base64.replace('=', ''), raw.toString('base64url'), raw.toString('hex'), `${base64}\n`];
+  for (const value of spellings) {
+    const { storeKeys } = loadTeamConfig({
+      transport: 'http',
+      env: makeEnv({ MCP_TEAM_STORE_KEY: value }),
+    });
+    assert.deepEqual(storeKeys?.current.export(), raw);
+    assert.equal(storeKeys?.previous, undefined);
+  }
+});
+
+test('a malformed store key is refused by name, without echoing it', () => {
+  const good = randomBytes(32).toString('base64');
+  const bad = ['correct horse battery staple', randomBytes(16).toString('hex'), randomBytes(31).toString('base64'), `${good}AAAA`];
+  for (const value of bad) {
+    for (const name of ['MCP_TEAM_STORE_KEY', 'MCP_TEAM_STORE_PREVIOUS_KEY']) {
+      assert.throws(
+        () => loadTeamConfig({ transport: 'http', env: makeEnv({ MCP_TEAM_STORE_KEY: good, [name]: value }) }),
+        (e: Error) => {
+          assert.ok(e.message.startsWith(`Invalid ${name}:`), e.message);
+          assert.ok(!e.message.includes(value), 'the value may be a real key with a typo');
+          return true;
+        },
+      );
+    }
+  }
+});
+
+test('a blank store key is refused rather than leaving the store in cleartext', () => {
+  for (const value of ['', '  ']) {
+    assert.throws(
+      () => loadTeamConfig({ transport: 'http', env: makeEnv({ MCP_TEAM_STORE_KEY: value }) }),
+      /Invalid MCP_TEAM_STORE_KEY/,
+    );
+  }
+});
+
+test('a previous store key needs a current one; a blank previous key counts as none', () => {
+  const key = randomBytes(32).toString('base64');
+  assert.throws(
+    () => loadTeamConfig({ transport: 'http', env: makeEnv({ MCP_TEAM_STORE_PREVIOUS_KEY: key }) }),
+    /MCP_TEAM_STORE_PREVIOUS_KEY is set without MCP_TEAM_STORE_KEY/,
+  );
+  const { storeKeys } = loadTeamConfig({
+    transport: 'http',
+    env: makeEnv({ MCP_TEAM_STORE_KEY: key, MCP_TEAM_STORE_PREVIOUS_KEY: '' }),
+  });
+  assert.equal(storeKeys?.previous, undefined);
 });

@@ -1,12 +1,16 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import { createHash, randomBytes } from 'node:crypto';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import type { Server as HttpServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import type { TeamConfig } from '../../src/auth/team/config.js';
 import type { GoogleIdp, GoogleTokenResult } from '../../src/auth/team/googleIdp.js';
 import { InMemoryTeamStore } from '../../src/auth/team/memoryStore.js';
 import { createTeamRuntime, type TeamRuntime } from '../../src/auth/team/runtime.js';
+import { parseStoreKey, TeamStoreKeyError } from '../../src/auth/team/storeCipher.js';
 
 // ---------------------------------------------------------------------------
 // Full two-hop OAuth flow over real HTTP: discovery → dynamic client
@@ -445,5 +449,81 @@ describe('Team mode — hosted-domain allowlist', () => {
     assert.equal(after?.googleRefreshToken, before?.googleRefreshToken, 'stored grant intact');
     assert.notEqual(after?.needsReauth, true, 'existing member not flagged for reauth');
     assert.equal(idp.revoked.length, revokedBefore, 'existing member grant not revoked at Google');
+  });
+});
+
+describe('Team mode — encrypted file store', () => {
+  it('a member stays signed in when the store is encrypted, and across later restarts', async () => {
+    const mod = await import('../../src/index.js');
+    const dir = await mkdtemp(join(tmpdir(), 'gdrive-mcp-team-flow-'));
+    const storePath = join(dir, 'team-store.json');
+    const idp = new FakeIdp();
+    const newKeys = () => ({ current: parseStoreKey(randomBytes(32).toString('hex'), 'KEY') });
+
+    /** Boot a server on the store, run `fn` against it, and shut it down. */
+    const serve = async (
+      storeKeys: TeamConfig['storeKeys'],
+      fn: (baseUrl: string, runtime: TeamRuntime) => Promise<void>,
+    ) => {
+      const runtime = await createTeamRuntime(makeConfig({ store: 'file', storePath, storeKeys }), { idp });
+      const { app } = mod.createHttpApp('127.0.0.1', { teamAuth: runtime });
+      const httpServer = await new Promise<HttpServer>((resolve) => {
+        const listening: HttpServer = app.listen(0, '127.0.0.1', () => resolve(listening));
+      });
+      try {
+        await fn(`http://127.0.0.1:${(httpServer.address() as { port: number }).port}`, runtime);
+      } finally {
+        runtime.stop();
+        await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+        await runtime.flush();
+      }
+    };
+    const signIn = async (flow: Flow) => {
+      const { verifier, challenge } = pkcePair();
+      const back = await completeCallback(flow, await startAuthorize(flow, challenge));
+      const res = await exchangeCode(flow, back.searchParams.get('code')!, verifier);
+      assert.equal(res.status, 200);
+      return (await res.json()) as { access_token: string; refresh_token: string };
+    };
+    const assertSealed = async () => {
+      const content = await readFile(storePath, 'utf-8');
+      assert.ok(!content.includes('g-refresh-') && !content.includes('g-access-'), content);
+    };
+
+    try {
+      let clientId!: string;
+      let tokens!: { access_token: string; refresh_token: string };
+      await serve(undefined, async (baseUrl) => {
+        clientId = await registerClient(baseUrl);
+        tokens = await signIn({ baseUrl, clientId });
+      });
+      assert.match(await readFile(storePath, 'utf-8'), /g-refresh-alice/);
+
+      const storeKeys = newKeys();
+      await serve(storeKeys, async (baseUrl, runtime) => {
+        await assertSealed();
+        // Same bearer, same Google grant, no second consent.
+        const info = await runtime.provider.verifyAccessToken(tokens.access_token);
+        assert.equal(info.extra?.sub, 'google-sub-alice');
+        const google = await runtime.clientFactory.getClient('google-sub-alice');
+        assert.equal(google.credentials.refresh_token, 'g-refresh-alice');
+        assert.equal(idp.exchangeCalls, 1);
+
+        idp.identity = { sub: 'google-sub-bob', email: 'bob@example.com', hd: 'example.com' };
+        idp.tokens = { ...idp.tokens, refresh_token: 'g-refresh-bob', access_token: 'g-access-bob' };
+        await signIn({ baseUrl, clientId });
+        await assertSealed();
+      });
+
+      await serve(storeKeys, async (_baseUrl, runtime) => {
+        const google = await runtime.clientFactory.getClient('google-sub-bob');
+        assert.equal(google.credentials.refresh_token, 'g-refresh-bob');
+      });
+
+      await assert.rejects(() => serve(undefined, async () => {}), TeamStoreKeyError);
+      await assert.rejects(() => serve(newKeys(), async () => {}), TeamStoreKeyError);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

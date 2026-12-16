@@ -14,9 +14,10 @@
 //   login retry. Their single-use `consume*` operations are atomic
 //   (synchronous Map get+delete), which is what prevents double-minting.
 // - MCP access/refresh tokens are stored as SHA-256 hashes only; a stolen
-//   store file yields no usable bearer tokens. Google refresh tokens are
-//   necessarily cleartext (they must be replayed to Google verbatim) — the
-//   file store relies on 0600 permissions, mirroring tokens.json.
+//   store file yields no usable bearer tokens. Google tokens cannot be hashed
+//   (they must be replayed to Google verbatim): the file store encrypts them
+//   when MCP_TEAM_STORE_KEY is set, and otherwise relies on 0600 permissions,
+//   mirroring tokens.json.
 // - Hard caps bound every collection so an unauthenticated attacker cannot
 //   grow the store without bound.
 // ---------------------------------------------------------------------------
@@ -111,7 +112,8 @@ export interface AuthorizationCodeRecord {
 export interface TeamUserRecord {
   sub: string;
   email: string;
-  /** Cleartext by necessity — replayed to Google verbatim. */
+  /** Cleartext here, as it is replayed to Google verbatim; the file store
+   * encrypts it on disk when it has a key. */
   googleRefreshToken: string;
   googleAccessToken?: string;
   /** ms epoch (AccountRecord convention). */

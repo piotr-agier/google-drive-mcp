@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.16.0](https://github.com/piotr-agier/google-drive-mcp/compare/v2.15.0...v2.16.0) (2026-12-16)
+
 ### Added
 
 - **team:** `MCP_TEAM_STORE_KEY` encrypts members' Google refresh and access tokens in `team-store.json` (AES-256-GCM), so a leaked backup, volume snapshot or copy of the file no longer gives access to every member's account. The key is 32 random bytes as base64 or hex, for example from `openssl rand -base64 32`. An existing store is encrypted on the first start with a key, and nobody has to sign in again; copies made before that still hold the tokens in cleartext. Once a store is encrypted, a missing or wrong key stops the server from starting and leaves the file as it is. `MCP_TEAM_STORE_PREVIOUS_KEY` holds the old key while changing to a new one. Encryption is opt-in: without a key the store stays in cleartext as before, and the server now prints a warning at startup. 2.15.0 and older cannot read an encrypted store: they set it aside and start empty, and one that is still running overwrites it, so where a deploy overlaps the old and new instance, upgrade first and set the key in a later deploy. A running server no longer overwrites a store file in a format it does not read, such as one written by a newer release: the write fails and the file is left as it is. See [Encrypting the token store](docs/deployment.md#encrypting-the-token-store) ([#259](https://github.com/piotr-agier/google-drive-mcp/pull/259))

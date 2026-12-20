@@ -158,6 +158,8 @@ Every section that used to live in this README is now in one of these guides.
 
 See [Authentication](docs/authentication.md) and [Deployment](docs/deployment.md) for the complete security and identity model.
 
+To report a vulnerability, follow the [security policy](SECURITY.md) and do not open a public issue.
+
 ## Development and support
 
 See the [development guide](docs/development.md) to build and test the project.

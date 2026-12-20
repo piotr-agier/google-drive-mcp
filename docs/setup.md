@@ -55,6 +55,7 @@ This guide covers the Google Cloud project, OAuth credentials, and package insta
 - Click "+ CREATE CREDENTIALS" > "OAuth client ID"
 - Application type: **Desktop app** (Important!)
 - Name: "Google Drive MCP Client"
+- The console also offers **Use this client for an AI-powered agent**. Read [The agent setting on OAuth clients](google-ai-terms.md#the-agent-setting-on-oauth-clients) before you choose, because Google's guide says the setting cannot be changed later
 - Click "Create"
 - Download the JSON file
 - Rename it to `gcp-oauth.keys.json`

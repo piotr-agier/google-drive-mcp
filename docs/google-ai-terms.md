@@ -166,6 +166,4 @@ The project has found no FAQ from Google on these terms. In a [reply on Google's
 
 The server continues to call the REST APIs.
 
-If you need AI-driven access that the Addendum's wording plainly allows, Google's own MCP servers and `gwscli` are the routes it names.
-
 If Google answers one of these questions, or a quote on this page no longer matches Google's page, please [open an issue](https://github.com/piotr-agier/google-drive-mcp/issues).

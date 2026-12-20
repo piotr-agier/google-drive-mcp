@@ -85,6 +85,7 @@ describe('Documentation reference', () => {
   const files = [
     path.join(repositoryRoot, 'README.md'),
     path.join(repositoryRoot, 'CHANGELOG.md'),
+    path.join(repositoryRoot, 'ROADMAP.md'),
     ...markdownFiles(path.join(repositoryRoot, 'docs')),
   ];
 

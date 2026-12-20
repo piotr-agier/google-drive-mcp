@@ -44,6 +44,8 @@ In a Google Cloud project:
 
 The [setup guide](docs/setup.md) has the complete Google Cloud walkthrough and alternative credential locations.
 
+The OAuth client is yours, so Google's API terms bind you as its developer. They include [Google's terms for AI tools](docs/google-ai-terms.md), which take effect on February 1, 2027.
+
 ### 2. Authenticate
 
 ```bash
@@ -142,6 +144,7 @@ Every section that used to live in this README is now in one of these guides.
 | [Deployment](docs/deployment.md) | Docker, Streamable HTTP, team mode, and reverse-proxy security |
 | [Tool reference](docs/tools.md) | All Drive, Docs, Sheets, Slides, Calendar, and account tools |
 | [Troubleshooting](docs/troubleshooting.md) | Authentication, API, identity, Docker, and rate-limit problems |
+| [Google's terms for AI tools](docs/google-ai-terms.md) | What Google's February 2027 terms say, what this server does, and what is still unknown |
 | [Development](docs/development.md) | Repository structure, build commands, tests, and contributions |
 
 ## Security

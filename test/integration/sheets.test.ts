@@ -138,6 +138,25 @@ describe('Sheets tools', () => {
       assert.equal(res.isError, true);
       assert.match(res.content[0].text!, /spreadsheet id/i);
     });
+
+    it('names a missing key inside an update', async () => {
+      const res = await callTool(ctx.client, 'batchUpdateGoogleSheetValues', {
+        spreadsheetId: 'sheet-1', updates: [{ range: 'Sheet1!A1' }],
+      });
+      assert.equal(res.isError, true);
+      assert.match(res.content[0].text!, /values are required/i);
+    });
+
+    // The "is required" wording is for an absent key only: a value of the
+    // wrong type is present, so it must not be reported as missing.
+    it('does not call a wrongly typed spreadsheetId missing', async () => {
+      const res = await callTool(ctx.client, 'batchUpdateGoogleSheetValues', {
+        spreadsheetId: 42, updates: twoUpdates,
+      });
+      assert.equal(res.isError, true);
+      assert.doesNotMatch(res.content[0].text!, /is required/i);
+      assert.match(res.content[0].text!, /string/i);
+    });
   });
 
   // --- getGoogleSheetContent ---

@@ -4,6 +4,27 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Breaking Changes
+
+- **runtime:** Node.js 22 or later is required, up from 18. Node.js 18 and 20 are past end of life, and the Google client releases that carry current fixes (`googleapis` 191, `google-auth-library` 11, `gaxios` 8) require Node.js 22. The Docker image already runs Node.js 22, and CI tests 22 and 24. On an older Node.js, npm warns at install and the server is untested; upgrade Node.js before updating.
+
+### Fixed
+
+- **team:** team mode issues tokens for itself only. A client can name the server it wants a token for in the `resource` parameter (RFC 8707). `/authorize` now refuses a resource that is not this server with `invalid_target`, before the Google consent screen. `/token` refuses a code or refresh grant bound to another resource, and `/mcp` answers 401 for such an access token. "This server" is the issuer URL's scheme and port, on the issuer's host or one listed in `MCP_HTTP_ALLOWED_HOSTS`, with any path. Clients that send the issuer URL, the `/mcp` endpoint or no resource at all are unaffected. After a change of issuer URL, members whose client bound its token to the old one sign in again.
+- **deps:** production dependencies no longer carry a known advisory. `npm audit --omit=dev` reported 19 against the 2.16.0 lockfile, 2 critical and 8 high, and now reports none. The lockfile is what the Docker image and any `npm ci` deployment install, so **rebuild the image, or run `npm ci` again, to pick the fixes up**. An install from npm (`npx`, `npm install -g`) gets them by updating to this release, and resolves with no advisory either. What matters to an HTTP or team deployment:
+  - `@modelcontextprotocol/sdk` 1.26.0 → 1.32.3. One request within the size limit could exhaust server memory during validation ([GHSA-46jr-4wx8-v453](https://github.com/advisories/GHSA-46jr-4wx8-v453)), and a JSON-RPC batch had no length limit ([GHSA-f897-62hf-6gxq](https://github.com/advisories/GHSA-f897-62hf-6gxq)). A batch of more than 100 messages is now refused with HTTP 400. `--max-body-bytes` still sets the body limit on `/mcp`.
+  - `zod` 3.25.76 → 4.6.7. Validating an oversized collection could exhaust memory ([GHSA-mrhx-c7xc-m3w5](https://github.com/advisories/GHSA-mrhx-c7xc-m3w5)); every tool validates its arguments with zod. The fix exists only in zod 4, see Changed below.
+  - `express` 5.2.1 → 5.3.0 with `proxy-addr` 2.0.8 (critical, [GHSA-jqcg-44mw-7w3h](https://github.com/advisories/GHSA-jqcg-44mw-7w3h)), `body-parser` 2.4.0, `path-to-regexp` 8.4.2 and `qs` 6.17.2: client-address spoofing behind a trusted proxy, and denial of service in body parsing and route matching.
+  - `express-rate-limit` 8.7.6 with `ip-address` 10.7.7, behind the rate limits of the team-mode OAuth routes.
+  - `hono` 4.13.27 and `@hono/node-server` 2.1.13, which the SDK's HTTP transport runs on.
+
+  Also updated: `cross-spawn` 7.1.2 (critical, Windows only, and used only by the SDK's client transport, which this server does not start), `fast-uri` 3.1.9 and `uuid` 11.1.1. `googleapis` 173 → 191 and `google-auth-library` 10.9.1 → 11.4.1 bring a single `gaxios` 8.4.0. `googleapis` 173 came with a pinned `gaxios` 7.1.3, which declared `rimraf` as a runtime dependency by mistake and brought `glob`, `minimatch` and `brace-expansion` with it, all three with advisories; those four packages leave the production tree. The Google client majors change nothing but the Node.js minimum (see Breaking Changes), and no code change was needed for them.
+
+### Changed
+
+- **deps:** `zod` moves from 3 to 4. No tool, parameter or schema changes, and messages the server words itself ("File ID is required") are the same. Messages that come from zod are worded differently: a missing argument was `Required` and is now `Invalid input: expected string, received undefined`, and an out-of-range number was `Number must be less than or equal to 10` and is now `Too big: expected number to be <=10`. A client that matches on those texts needs updating.
+- **ci:** a new `audit` job runs `npm audit --omit=dev --audit-level=high` on every push and pull request, and fails on a high or critical advisory in a production dependency. Advisories in dev-only dependencies do not fail it.
+
 ## [2.16.0](https://github.com/piotr-agier/google-drive-mcp/compare/v2.15.0...v2.16.0) (2026-12-16)
 
 ### Added

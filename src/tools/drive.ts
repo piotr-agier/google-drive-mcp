@@ -7,7 +7,7 @@ const { PDFDocument } = pdfLib;
 import type { ToolDefinition, ToolContext, ToolResult } from '../types.js';
 import { errorResponse } from '../types.js';
 import { escapeDriveQuery, getMimeTypeFromFilename, isTextMime, TEXT_MIME_TYPES, ALL_DRIVES_LIST_PARAMS, PARENT_SCOPED_LIST_PARAMS, DRIVE_ORDER_BY_VALUES } from '../utils.js';
-import { downloadTextContent } from './text-content.js';
+import { TEXT_FILE_META_FIELDS, checkTextRevision, downloadTextContent, textRevisionLine } from './text-content.js';
 import { toNodeReadable } from '../utils/streams.js';
 import { downloadDriveFile, GOOGLE_WORKSPACE_EXPORT_FORMATS } from '../download-file.js';
 import { getSecureTokenPath, secureTokenFileExists } from '../auth/utils.js';
@@ -63,11 +63,13 @@ const CreateTextFileSchema = z.object({
 const UpdateTextFileSchema = z.object({
   fileId: z.string().min(1, "File ID is required"),
   content: z.string(),
-  name: z.string().optional()
+  name: z.string().optional(),
+  ifRevisionId: z.string().optional()
 });
 
 const ReadTextFileSchema = z.object({
   fileId: z.string().min(1, "File ID is required"),
+  offset: z.number().int().min(0).optional().default(0),
   maxLength: z.number().int().min(1).optional()
 });
 
@@ -458,25 +460,27 @@ export const toolDefinitions: ToolDefinition[] = [
   },
   {
     name: "updateTextFile",
-    description: "Update an existing text or markdown file",
+    description: "Replace the whole content of an existing text or markdown file. To change part of it, use findAndReplaceInDoc, insertText or deleteRange.",
     inputSchema: {
       type: "object",
       properties: {
         fileId: { type: "string", description: "ID of the file to update" },
         content: { type: "string", description: "New file content" },
-        name: { type: "string", description: "New name (.txt or .md)" }
+        name: { type: "string", description: "New name (.txt or .md)" },
+        ifRevisionId: { type: "string", description: "Optional stale-write check: the revisionId from readTextFile or from the last write. The update is refused if the file changed since. This server checks it just before uploading, so it is not atomic and a write landing in between is not caught." }
       },
       required: ["fileId", "content"]
     }
   },
   {
     name: "readTextFile",
-    description: "Read content of a text file (any text/* MIME type, e.g. text/plain, text/markdown, text/csv). For Google Docs, use readGoogleDoc.",
+    description: "Read content of a text file (any text/* MIME type, e.g. text/plain, text/markdown, text/csv). Reports the file's revisionId; pass it as ifRevisionId on a write to refuse the write if the file changed since. For Google Docs, use readGoogleDoc.",
     inputSchema: {
       type: "object",
       properties: {
         fileId: { type: "string", description: "ID of the file to read" },
-        maxLength: { type: "number", description: "Maximum number of characters (Unicode code points) to return; content beyond this is truncated" }
+        offset: { type: "number", description: "0-based Unicode code point (character) offset to start reading from (default: 0), the same offsets insertText and deleteRange use on text files" },
+        maxLength: { type: "number", description: "Maximum number of characters (Unicode code points) to return, counted from offset; content beyond this is truncated" }
       },
       required: ["fileId"]
     }
@@ -1041,6 +1045,7 @@ export async function handleTool(
             mimeType: fileMetadata.mimeType,
             body: data.content,
           },
+          fields: 'id, name, headRevisionId',
           supportsAllDrives: true
         }, { signal }),
         { ...ctx.runtimeConfig, retryMax: 0, apiTimeout: UPLOAD_TIMEOUT_MS },
@@ -1052,7 +1057,7 @@ export async function handleTool(
       return {
         content: [{
           type: "text",
-          text: `Created file: ${file.data?.name || data.name}\nID: ${file.data?.id || 'unknown'}`
+          text: `Created file: ${file.data?.name || data.name}\nID: ${file.data?.id || 'unknown'}\n${textRevisionLine(file.data?.headRevisionId)}`
         }],
         isError: false
       };
@@ -1069,7 +1074,7 @@ export async function handleTool(
       const existingFile = await withRetry(
         (signal) => ctx.getDrive().files.get({
           fileId: data.fileId,
-          fields: 'mimeType, name, parents',
+          fields: TEXT_FILE_META_FIELDS,
           supportsAllDrives: true
         }, { signal }),
         ctx.runtimeConfig,
@@ -1089,15 +1094,22 @@ export async function handleTool(
         updateMetadata.mimeType = getMimeTypeFromFilename(data.name);
       }
 
+      const stale = checkTextRevision(existingFile.data, data.ifRevisionId);
+      if (stale) {
+        return errorResponse(stale);
+      }
+
       const updatedFile = await withRetry(
         (signal) => ctx.getDrive().files.update({
           fileId: data.fileId,
           requestBody: updateMetadata,
           media: {
             mimeType: updateMetadata.mimeType || currentMimeType,
-            body: data.content
+            // A Buffer, because googleapis skips the upload for a falsy body
+            // and '' would leave the old content in place.
+            body: Buffer.from(data.content, 'utf-8')
           },
-          fields: 'id, name, modifiedTime, webViewLink',
+          fields: 'id, name, modifiedTime, headRevisionId',
           supportsAllDrives: true
         }, { signal }),
         { ...ctx.runtimeConfig, retryMax: 0, apiTimeout: UPLOAD_TIMEOUT_MS },
@@ -1108,7 +1120,7 @@ export async function handleTool(
       return {
         content: [{
           type: "text",
-          text: `Updated file: ${updatedFile.data.name}\nModified: ${updatedFile.data.modifiedTime}`
+          text: `Updated file: ${updatedFile.data.name}\nModified: ${updatedFile.data.modifiedTime}\n${textRevisionLine(updatedFile.data.headRevisionId)}`
         }],
         isError: false
       };
@@ -1124,7 +1136,7 @@ export async function handleTool(
       const metadata = await withRetry(
         (signal) => ctx.getDrive().files.get({
           fileId: data.fileId,
-          fields: 'mimeType, name',
+          fields: TEXT_FILE_META_FIELDS,
           supportsAllDrives: true
         }, { signal }),
         ctx.runtimeConfig,
@@ -1148,14 +1160,23 @@ export async function handleTool(
       // the 0-based code-point offsets used by insertText/deleteRange.
       const codePoints = Array.from(fullContent);
       const originalLength = codePoints.length;
-      const truncated = data.maxLength !== undefined && originalLength > data.maxLength;
-      const content = truncated ? codePoints.slice(0, data.maxLength).join('') : fullContent;
+      if (data.offset > originalLength) {
+        return errorResponse(`offset ${data.offset} is beyond end of file (length ${originalLength})`);
+      }
+      const end = data.maxLength === undefined ? originalLength : Math.min(data.offset + data.maxLength, originalLength);
+      const truncated = end < originalLength;
+      const content = codePoints.slice(data.offset, end).join('');
+      const window = data.offset === 0
+        ? `showing first ${end}`
+        : `showing ${end - data.offset} from offset ${data.offset}`;
 
       const header =
         `File: ${fileName}\n` +
         `MIME type: ${mimeType}\n` +
         `Length: ${originalLength} characters\n` +
-        `Truncated: ${truncated ? `yes (showing first ${data.maxLength})` : 'no'}\n` +
+        `${textRevisionLine(metadata.data.headRevisionId)}\n` +
+        (data.offset > 0 ? `Offset: ${data.offset}\n` : '') +
+        `Truncated: ${truncated ? `yes (${window}; next offset ${end})` : 'no'}\n` +
         `---\n`;
 
       return {

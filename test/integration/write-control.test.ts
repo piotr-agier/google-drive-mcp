@@ -29,6 +29,11 @@ describe('ifRevisionId optimistic locking', () => {
       data: { id: 'd', name: 'Doc', mimeType: 'application/vnd.google-apps.document' },
     }));
   }
+  function asTextFile() {
+    ctx.mocks.drive.service.files.get._setImpl(async () => ({
+      data: { id: 'd', name: 'notes.txt', mimeType: 'text/plain' },
+    }));
+  }
 
   it('style tools and bullets pass the lock', async () => {
     await callTool(ctx.client, 'applyTextStyle', { documentId: 'd', startIndex: 1, endIndex: 5, bold: true, ifRevisionId: 'rev-a' });
@@ -100,6 +105,17 @@ describe('ifRevisionId optimistic locking', () => {
       assert.ok(tool, `${name} is registered`);
       assert.ok((tool!.inputSchema.properties as Record<string, unknown>).ifRevisionId, `${name} does not advertise ifRevisionId`);
     }
+  });
+
+  it('insertText and deleteRange refuse the lock on text files rather than ignoring it', async () => {
+    asTextFile();
+    const ins = await callTool(ctx.client, 'insertText', { documentId: 'd', text: 'hi', index: 0, ifRevisionId: 'rev-n' });
+    assert.equal(ins.isError, true);
+    assert.match(ins.content[0].text!, /only supported for Google Docs/);
+
+    const del = await callTool(ctx.client, 'deleteRange', { documentId: 'd', startIndex: 0, endIndex: 2, ifRevisionId: 'rev-o' });
+    assert.equal(del.isError, true);
+    assert.match(del.content[0].text!, /only supported for Google Docs/);
   });
 
   it('updateGoogleDoc replaces in one locked batch, on both the tab and default paths', async () => {

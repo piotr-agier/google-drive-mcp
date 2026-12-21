@@ -40,15 +40,14 @@ That is the case in two deployments:
   - `content`: File content
   - `parentFolderId`: Parent folder ID (optional)
 
-- **updateTextFile** - Replace the whole content of an existing text file. To change part of it, use `findAndReplaceInDoc`, `insertText` or `deleteRange`, which also take `text/*` files. Accepts [`ifRevisionId`](#ifrevisionid-text)
+- **updateTextFile** - Update existing text file
   - `fileId`: File ID to update
   - `content`: New content
   - `name`: New name (optional)
 
-- **readTextFile** - Read any `text/*` Drive file; use `readGoogleDoc` for native Google Docs. Reports the file's `revisionId`, to pass as [`ifRevisionId`](#ifrevisionid-text) on a write
+- **readTextFile** - Read any `text/*` Drive file; use `readGoogleDoc` for native Google Docs
   - `fileId`: File ID
-  - `offset`: 0-based Unicode code point offset to start from (optional, default: 0). The whole file is still downloaded; this shortens the reply
-  - `maxLength`: Maximum Unicode code points to return, counted from `offset` (optional). A truncated reply gives the next offset
+  - `maxLength`: Maximum Unicode code points to return before truncation (optional)
 
 - **deleteItem** - Move a file or folder to trash (not a permanent deletion - items can be restored from Google Drive trash)
   - `itemId`: Item ID to move to trash
@@ -185,18 +184,8 @@ Three limits to know:
 - Docs populates it **only for callers with edit access**. A read-only caller sees
   `revisionId: unavailable (no edit access)` instead of a value.
 
-Note that the Drive `version` integer and the revision ids that `getRevisions`
-lists for a Google Doc are different identifiers; neither is accepted as a lock.
-
-<a id="ifrevisionid-text"></a>
-**On `text/*` files** the lock is weaker. `insertText`, `deleteRange`,
-`findAndReplaceInDoc` and `updateTextFile` take the `revisionId` that `readTextFile`
-reports, which is Drive's head revision of the file. Every write to a text file reports
-the new one, so a series of edits needs no read in between. A stale id is refused and
-nothing is written. Drive documents no conditional upload, so this server compares the
-revision itself just before it uploads: the check is **not atomic**, and a write that
-lands between the check and the upload is overwritten without notice. The 24-hour and
-per-account limits above do not apply to these ids.
+Note that the Drive `version` integer and the revision ids from `getRevisions` are
+different identifiers; neither is accepted as a lock.
 
 #### Create and Update
 - **createGoogleDoc** - Create a Google Doc
@@ -300,14 +289,14 @@ per-account limits above do not apply to these ids.
   - Describes one tab's body only. Headers, footers, and footnotes each start their own index space at 0, so including them would report several paragraphs with overlapping ranges and no way to tell which an index-taking write should target
 
 #### Surgical Editing
-- **insertText** - Insert text at an index or relative to found text (doesn't replace entire doc). Works on Google Docs and `text/*` files. Accepts [`ifRevisionId`](#ifrevisionid)
+- **insertText** - Insert text at an index or relative to found text (doesn't replace entire doc). Accepts [`ifRevisionId`](#ifrevisionid) on Google Docs; it is refused on text files rather than ignored
   - `documentId`: Document ID
   - `text`: Text to insert
-  - Target (use one): `index` (1-based position; in a text file, a 0-based Unicode code point offset) OR `atEnd: true` (text files only; appends the text exactly as given) OR `textToFind`+`matchInstance` with `position` (`before`/`after`, default `after`; Google Docs only; exact, case-sensitive match). A match ending at the document's final paragraph break inserts `after` just before that break
+  - Target (use one): `index` (1-based position) OR `textToFind`+`matchInstance` with `position` (`before`/`after`, default `after`; Google Docs only; exact, case-sensitive match). A match ending at the document's final paragraph break inserts `after` just before that break
 
-- **deleteRange** - Delete an index range or found text. Works on Google Docs and `text/*` files. Accepts [`ifRevisionId`](#ifrevisionid)
+- **deleteRange** - Delete an index range or found text. Accepts [`ifRevisionId`](#ifrevisionid) on Google Docs; it is refused on text files rather than ignored
   - `documentId`: Document ID
-  - Target (use one): `startIndex` (1-based, inclusive; in a text file, a 0-based Unicode code point offset) + `endIndex` (exclusive) OR `textToFind`+`matchInstance` (Google Docs only; exact, case-sensitive match). A match ending at the document's final paragraph break is trimmed to keep that break
+  - Target (use one): `startIndex` (1-based, inclusive) + `endIndex` (exclusive) OR `textToFind`+`matchInstance` (Google Docs only; exact, case-sensitive match). A match ending at the document's final paragraph break is trimmed to keep that break
 
 #### Text and Paragraph Styling
 - **applyTextStyle** - Apply text formatting (bold, italic, color, etc.) to a range or found text. Accepts [`ifRevisionId`](#ifrevisionid)
@@ -348,14 +337,13 @@ per-account limits above do not apply to these ids.
     - **Numbered styles**: `NUMBERED_DECIMAL_ALPHA_ROMAN`, `NUMBERED_DECIMAL_ALPHA_ROMAN_PARENS`, `NUMBERED_DECIMAL_NESTED`, `NUMBERED_UPPERALPHA_ALPHA_ROMAN`, `NUMBERED_UPPERROMAN_UPPERALPHA_DECIMAL`, `NUMBERED_ZERODECIMAL_ALPHA_ROMAN`
     - **Remove bullets**: `NONE` — removes existing bullets/numbering from the targeted paragraphs
 
-- **findAndReplaceInDoc** - Find and replace text across a Google Doc or a `text/*` file. On zero matches, the response names the likeliest lookalike cause (non-breaking spaces, curly quotes, `&amp;` entities, case). A `replaceText` containing `\n` is compiled to exact delete+insert requests in one atomic batch (real paragraph breaks) instead of the API's `replaceAllText`, which does not render an embedded newline as a paragraph break — the surrounding paragraphs flatten into one and characters are dropped. `findText` must stay single-line, since a match cannot span a paragraph break. Accepts [`ifRevisionId`](#ifrevisionid)
+- **findAndReplaceInDoc** - Find and replace text across a Google Doc. On zero matches, the response names the likeliest lookalike cause (non-breaking spaces, curly quotes, `&amp;` entities, case). A `replaceText` containing `\n` is compiled to exact delete+insert requests in one atomic batch (real paragraph breaks) instead of the API's `replaceAllText`, which does not render an embedded newline as a paragraph break — the surrounding paragraphs flatten into one and characters are dropped. `findText` must stay single-line, since a match cannot span a paragraph break. Accepts [`ifRevisionId`](#ifrevisionid)
   - `documentId`: Document ID
   - `findText`: Text to find
   - `replaceText`: Replacement text
   - `matchCase`: Case-sensitive match (optional, default: false)
   - `dryRun`: Only count matches (exact — body, tables, headers, footers, footnotes), don’t modify the document (optional, default: false)
-  - `expectedCount`: Safety guard — the exact number of occurrences you expect. Counted before writing; a mismatch aborts without modifying the document (optional). On a Google Doc it costs one extra document read per call, and a zero-match result costs one more to diagnose the likeliest cause
-  - On a text file, matching is literal and `findText` may span lines. Line breaks are matched and written as given: a file with Windows line endings needs `\r\n`, and a zero-match reply says so. `dryRun` lists the first 20 matches as code point offsets with line numbers. All replacements go up in one write, and `tabId` is refused
+  - `expectedCount`: Safety guard — the exact number of occurrences you expect. Counted before writing; a mismatch aborts without modifying the document (optional). Costs one extra document read per call, and a zero-match result costs one more to diagnose the likeliest cause
 
 #### Tables and Images
 - **insertTable** - Insert a new table at a given index. Accepts [`ifRevisionId`](#ifrevisionid)

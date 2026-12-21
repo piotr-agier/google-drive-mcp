@@ -8,6 +8,14 @@ All notable changes to this project will be documented in this file.
 
 - **runtime:** Node.js 22 or later is required, up from 18. Node.js 18 and 20 are past end of life, and the Google client releases that carry current fixes (`googleapis` 191, `google-auth-library` 11, `gaxios` 8) require Node.js 22. The Docker image already runs Node.js 22, and CI tests 22 and 24. On an older Node.js, npm warns at install and the server is untested; upgrade Node.js before updating.
 
+### Added
+
+- **drive:** edit text files without counting characters ([#247](https://github.com/piotr-agier/google-drive-mcp/issues/247))
+  - `findAndReplaceInDoc` also takes `text/*` files, with the same `matchCase`, `dryRun` and `expectedCount`. `findText` may span lines there, and a dry run lists the code point offsets of the matches. On a Google Doc the call now starts with a Drive metadata read, as `insertText` and `deleteRange` already did.
+  - `insertText` takes `atEnd: true` to append to a text file.
+  - `ifRevisionId` works on text files in `insertText`, `deleteRange`, `findAndReplaceInDoc` and, new there, `updateTextFile`. `readTextFile` and every write to a text file report the `revisionId` to pass. Drive documents no conditional upload, so this server makes the check just before uploading; unlike the Docs lock it is not atomic. See [`ifRevisionId`](docs/tools.md#ifrevisionid-text).
+  - `readTextFile` takes `offset`, and a truncated reply gives the next one.
+
 ### Fixed
 
 - **team:** team mode issues tokens for itself only. A client can name the server it wants a token for in the `resource` parameter (RFC 8707). `/authorize` now refuses a resource that is not this server with `invalid_target`, before the Google consent screen. `/token` refuses a code or refresh grant bound to another resource, and `/mcp` answers 401 for such an access token. "This server" is the issuer URL's scheme and port, on the issuer's host or one listed in `MCP_HTTP_ALLOWED_HOSTS`, with any path. Clients that send the issuer URL, the `/mcp` endpoint or no resource at all are unaffected. After a change of issuer URL, members whose client bound its token to the old one sign in again.
@@ -19,6 +27,9 @@ All notable changes to this project will be documented in this file.
   - `hono` 4.13.27 and `@hono/node-server` 2.1.13, which the SDK's HTTP transport runs on.
 
   Also updated: `cross-spawn` 7.1.2 (critical, Windows only, and used only by the SDK's client transport, which this server does not start), `fast-uri` 3.1.9 and `uuid` 11.1.1. `googleapis` 173 → 191 and `google-auth-library` 10.9.1 → 11.4.1 bring a single `gaxios` 8.4.0. `googleapis` 173 came with a pinned `gaxios` 7.1.3, which declared `rimraf` as a runtime dependency by mistake and brought `glob`, `minimatch` and `brace-expansion` with it, all three with advisories; those four packages leave the production tree. The Google client majors change nothing but the Node.js minimum (see Breaking Changes), and no code change was needed for them.
+- **drive:** `insertText` and `deleteRange` refuse a text file that is not valid UTF-8. They upload the whole file again, and until now every character that could not be decoded was replaced for good, however far from the edit it was.
+- **drive:** `updateTextFile` with empty `content` empties the file. It reported success and left the old content in place.
+- **docs:** `insertText` counts the inserted text of a text file in code points, the unit of its offsets, so an emoji counts as one character.
 
 ### Changed
 

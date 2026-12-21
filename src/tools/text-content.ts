@@ -1,22 +1,32 @@
+import { createHash } from 'node:crypto';
 import type { drive_v3 } from 'googleapis';
 import { toNodeReadable } from '../utils/streams.js';
 
 // ---------------------------------------------------------------------------
 // Shared read/write helpers for raw text/* files in Drive.
 //
-// Used by readTextFile (drive.ts) and the text-file branches of
-// insertText / deleteRange (docs.ts) so the media-download and write-back
-// plumbing lives in exactly one place.
+// Used by the text-file tools (drive.ts) and the text-file branches of
+// insertText / deleteRange / findAndReplaceInDoc (docs.ts) so the media
+// download, the stale-write check and the write-back live in one place.
+//
+// Positions in a text file are 0-based Unicode code points everywhere: what a
+// tool accepts, reports and matches has to use the same unit.
 // ---------------------------------------------------------------------------
 
-/**
- * Download a Drive file's raw bytes and decode them as UTF-8.
- * Streams the media response and concatenates chunks.
- */
-export async function downloadTextContent(
-  drive: drive_v3.Drive,
-  fileId: string,
-): Promise<string> {
+/** The metadata an edit needs: what the file is, and which revision it is at. */
+export type TextFileMeta = Pick<
+  drive_v3.Schema$File,
+  'mimeType' | 'name' | 'headRevisionId' | 'md5Checksum'
+>;
+
+export const TEXT_FILE_META_FIELDS = 'mimeType, name, headRevisionId, md5Checksum';
+
+/** Length in Unicode code points. */
+export function codePointLength(text: string): number {
+  return Array.from(text).length;
+}
+
+async function downloadBytes(drive: drive_v3.Drive, fileId: string): Promise<Buffer> {
   const mediaResponse = await drive.files.get(
     { fileId, alt: 'media', supportsAllDrives: true },
     { responseType: 'stream' },
@@ -30,11 +40,90 @@ export async function downloadTextContent(
       .on('error', (err: Error) => reject(err));
   });
 
-  return Buffer.concat(chunks).toString('utf-8');
+  return Buffer.concat(chunks);
 }
 
 /**
- * Overwrite a Drive file's content with `text`.
+ * Download a Drive file's raw bytes and decode them as UTF-8.
+ * Streams the media response and concatenates chunks.
+ */
+export async function downloadTextContent(
+  drive: drive_v3.Drive,
+  fileId: string,
+): Promise<string> {
+  return (await downloadBytes(drive, fileId)).toString('utf-8');
+}
+
+/** The line a read or write ends with, so the next edit can lock to this revision. */
+export function textRevisionLine(headRevisionId: string | null | undefined): string {
+  return `revisionId: ${headRevisionId || 'unavailable'}`;
+}
+
+/**
+ * Check a caller's ifRevisionId against the file's current head revision.
+ * Returns the refusal message, or null when the write may go ahead.
+ *
+ * Drive documents no conditional content update (no etag on a v3 File, no
+ * precondition on files.update), so unlike the Docs lock this runs here and
+ * is not atomic with the upload. An empty string is a lock that cannot match,
+ * not an absent one.
+ */
+export function checkTextRevision(
+  meta: TextFileMeta,
+  ifRevisionId: string | undefined,
+): string | null {
+  if (ifRevisionId === undefined) return null;
+  if (!meta.headRevisionId) {
+    return 'Nothing was written: Google Drive reported no revision for this file, so ifRevisionId cannot be checked.';
+  }
+  if (meta.headRevisionId !== ifRevisionId) {
+    return (
+      `Nothing was written: the file is not at the revision you passed (ifRevisionId ${ifRevisionId}, current ${meta.headRevisionId}). ` +
+      'Read it again with readTextFile and retry.'
+    );
+  }
+  return null;
+}
+
+/**
+ * Download a text file in order to write an edited copy back.
+ *
+ * With a lock, the bytes must also match the checksum that came with the
+ * checked revision: the metadata read and the download are separate requests,
+ * and a write between them would otherwise be edited at stale offsets.
+ *
+ * Bytes that are not UTF-8 are refused. Decoding replaces them with U+FFFD, and
+ * an edit uploads the whole file, so text far from the edit would be damaged.
+ */
+export async function loadTextForEdit(
+  drive: drive_v3.Drive,
+  fileId: string,
+  meta: TextFileMeta,
+  ifRevisionId: string | undefined,
+): Promise<{ text: string } | { error: string }> {
+  const stale = checkTextRevision(meta, ifRevisionId);
+  if (stale) return { error: stale };
+
+  const bytes = await downloadBytes(drive, fileId);
+
+  if (ifRevisionId !== undefined) {
+    if (!meta.md5Checksum) {
+      return { error: 'Nothing was written: Google Drive reported no checksum for this file, so ifRevisionId cannot be checked.' };
+    }
+    if (createHash('md5').update(bytes).digest('hex') !== meta.md5Checksum) {
+      return { error: 'Nothing was written: the file changed while it was being read. Read it again with readTextFile and retry.' };
+    }
+  }
+
+  const text = bytes.toString('utf-8');
+  if (!Buffer.from(text, 'utf-8').equals(bytes)) {
+    return { error: 'Nothing was written: the file is not valid UTF-8, and editing it here would damage the characters that cannot be decoded.' };
+  }
+  return { text };
+}
+
+/**
+ * Overwrite a Drive file's content with `text`. Returns the new head revision.
  *
  * The body is passed as a Buffer (not a raw string): googleapis skips media
  * upload when `media.body` is falsy, and the empty string `''` is falsy — so a
@@ -47,10 +136,100 @@ export async function writeTextContent(
   fileId: string,
   mimeType: string,
   text: string,
-): Promise<void> {
-  await drive.files.update({
+): Promise<string | undefined> {
+  const response = await drive.files.update({
     fileId,
     media: { mimeType, body: Buffer.from(text, 'utf-8') },
+    fields: 'id, headRevisionId',
     supportsAllDrives: true,
   });
+  return response.data.headRevisionId ?? undefined;
+}
+
+// ---------------------------------------------------------------------------
+// Find and replace
+// ---------------------------------------------------------------------------
+
+/** A match as UTF-16 positions in the searched string, for slicing. */
+export interface TextMatch {
+  start: number;
+  end: number;
+}
+
+/**
+ * Literal, non-overlapping matches, left to right.
+ *
+ * A regex rather than countOccurrences' lowercase-and-indexOf: lowercasing can
+ * change a string's length ('İ' becomes two units), which would shift every
+ * later position. The `u` flag also keeps a lone surrogate in `findText` from
+ * matching half of an emoji.
+ */
+export function findTextMatches(text: string, findText: string, matchCase: boolean): TextMatch[] {
+  const pattern = findText.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&');
+  const matches: TextMatch[] = [];
+  try {
+    for (const m of text.matchAll(new RegExp(pattern, matchCase ? 'gu' : 'giu'))) {
+      matches.push({ start: m.index, end: m.index + m[0].length });
+    }
+  } catch (error) {
+    // V8 cannot compile a case-insensitive pattern of tens of thousands of
+    // characters; the case-sensitive form of the same text is fine.
+    if (error instanceof SyntaxError || error instanceof RangeError) {
+      throw new Error(
+        `findText is too long to search for${matchCase ? '' : ' without matching case. Set matchCase: true, or use a shorter findText'}.`,
+      );
+    }
+    throw error;
+  }
+  return matches;
+}
+
+/** Replace the given matches. `replaceText` is literal: `$&` has no meaning. */
+export function replaceTextMatches(text: string, matches: TextMatch[], replaceText: string): string {
+  const parts: string[] = [];
+  let from = 0;
+  for (const m of matches) {
+    parts.push(text.slice(from, m.start), replaceText);
+    from = m.end;
+  }
+  parts.push(text.slice(from));
+  return parts.join('');
+}
+
+/** Code-point offset and 1-based line of the first `limit` matches. */
+export function locateTextMatches(
+  text: string,
+  matches: TextMatch[],
+  limit: number,
+): Array<{ offset: number; line: number }> {
+  const located: Array<{ offset: number; line: number }> = [];
+  let position = 0;
+  let offset = 0;
+  let line = 1;
+  for (const m of matches.slice(0, limit)) {
+    for (const ch of text.slice(position, m.start)) {
+      offset++;
+      if (ch === '\n') line++;
+    }
+    position = m.start;
+    located.push({ offset, line });
+  }
+  return located;
+}
+
+/**
+ * When a multi-line findText matched nothing, say so if only the line endings
+ * differ. Returns null when they are not the cause.
+ */
+export function diagnoseLineEndings(text: string, findText: string, matchCase: boolean): string | null {
+  if (!findText.includes('\n')) return null;
+  const lf = findText.replace(/\r\n/g, '\n');
+  const crlf = lf.replace(/\n/g, '\r\n');
+  if (crlf !== findText && findTextMatches(text, crlf, matchCase).length > 0) {
+    return 'the file has Windows (CRLF) line endings there; write each line break in findText, and in replaceText to keep them consistent, as \\r\\n';
+  }
+  if (lf !== findText && findTextMatches(text, lf, matchCase).length > 0) {
+    return 'the file has \\n line endings there, not \\r\\n; write each line break in findText as \\n';
+  }
+  return null;
 }

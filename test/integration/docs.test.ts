@@ -1563,6 +1563,12 @@ describe('Docs tools', () => {
 
   // --- findAndReplaceInDoc ---
   describe('findAndReplaceInDoc', () => {
+    beforeEach(() => {
+      ctx.mocks.drive.service.files.get._setImpl(async () => ({
+        data: { id: 'doc-1', name: 'My Doc', mimeType: 'application/vnd.google-apps.document', parents: ['root'] },
+      }));
+    });
+
     it('happy path', async () => {
       const res = await callTool(ctx.client, 'findAndReplaceInDoc', {
         documentId: 'doc-1', findText: 'Hello', replaceText: 'Hi',

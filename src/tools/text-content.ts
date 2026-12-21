@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { Readable } from 'node:stream';
 import type { drive_v3 } from 'googleapis';
 import { toNodeReadable } from '../utils/streams.js';
 
@@ -144,6 +145,17 @@ export async function writeTextContent(
     supportsAllDrives: true,
   });
   return response.data.headRevisionId ?? undefined;
+}
+
+/**
+ * The media body for an upload that also sends metadata (`requestBody`).
+ *
+ * googleapis builds those as multipart and takes a string or a stream there;
+ * a Buffer, which writeTextContent uses, throws. An empty string is still
+ * falsy and would skip the upload, so empty content goes as an empty stream.
+ */
+export function multipartTextBody(text: string): string | Readable {
+  return text === '' ? Readable.from([Buffer.alloc(0)]) : text;
 }
 
 // ---------------------------------------------------------------------------

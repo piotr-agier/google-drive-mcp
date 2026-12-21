@@ -7,7 +7,7 @@ const { PDFDocument } = pdfLib;
 import type { ToolDefinition, ToolContext, ToolResult } from '../types.js';
 import { errorResponse } from '../types.js';
 import { escapeDriveQuery, getMimeTypeFromFilename, isTextMime, TEXT_MIME_TYPES, ALL_DRIVES_LIST_PARAMS, PARENT_SCOPED_LIST_PARAMS, DRIVE_ORDER_BY_VALUES } from '../utils.js';
-import { TEXT_FILE_META_FIELDS, checkTextRevision, downloadTextContent, textRevisionLine } from './text-content.js';
+import { TEXT_FILE_META_FIELDS, checkTextRevision, downloadTextContent, multipartTextBody, textRevisionLine } from './text-content.js';
 import { toNodeReadable } from '../utils/streams.js';
 import { downloadDriveFile, GOOGLE_WORKSPACE_EXPORT_FORMATS } from '../download-file.js';
 import { getSecureTokenPath, secureTokenFileExists } from '../auth/utils.js';
@@ -1105,9 +1105,7 @@ export async function handleTool(
           requestBody: updateMetadata,
           media: {
             mimeType: updateMetadata.mimeType || currentMimeType,
-            // A Buffer, because googleapis skips the upload for a falsy body
-            // and '' would leave the old content in place.
-            body: Buffer.from(data.content, 'utf-8')
+            body: multipartTextBody(data.content)
           },
           fields: 'id, name, modifiedTime, headRevisionId',
           supportsAllDrives: true

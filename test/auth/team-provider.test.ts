@@ -8,7 +8,7 @@ import type { Response } from 'express';
 import type { TeamConfig } from '../../src/auth/team/config.js';
 import type { GoogleIdp, GoogleTokenResult } from '../../src/auth/team/googleIdp.js';
 import { InMemoryTeamStore } from '../../src/auth/team/memoryStore.js';
-import { TeamOAuthProvider } from '../../src/auth/team/provider.js';
+import { isResourceOfThisServer, TeamOAuthProvider } from '../../src/auth/team/provider.js';
 import { sha256Hex } from '../../src/auth/team/tokens.js';
 import type { TeamUserRecord } from '../../src/auth/team/types.js';
 
@@ -228,7 +228,7 @@ test('exchangeAuthorizationCode accepts an omitted redirect_uri (OAuth 2.1 clien
 });
 
 test('exchangeAuthorizationCode inherits the bound resource when the token request omits it', async () => {
-  const RESOURCE = 'https://mcp.example/mcp';
+  const RESOURCE = 'http://127.0.0.1:3100/mcp';
   const h = makeHarness();
   const { raw } = await mintCode(h, await authorize(h, { resource: RESOURCE }));
   // resource present at /authorize, omitted at /token: inherit it (don't reject).
@@ -245,7 +245,7 @@ test('exchangeAuthorizationCode inherits the bound resource when the token reque
 
 test('exchangeAuthorizationCode rejects a resource that differs from the authorization request', async () => {
   const h = makeHarness();
-  const { raw } = await mintCode(h, await authorize(h, { resource: 'https://mcp.example/mcp' }));
+  const { raw } = await mintCode(h, await authorize(h, { resource: 'http://127.0.0.1:3100/mcp' }));
   await assert.rejects(
     () =>
       h.provider.exchangeAuthorizationCode(
@@ -253,7 +253,8 @@ test('exchangeAuthorizationCode rejects a resource that differs from the authori
         raw,
         undefined,
         CLIENT_A.redirect_uris[0],
-        new URL('https://other.example/mcp'),
+        // This server's own, but not what the authorization asked for.
+        new URL('http://127.0.0.1:3100/'),
       ),
     InvalidTargetError,
   );
@@ -440,4 +441,140 @@ test('a phished code cannot be brute-forced: challenge lookups are capped', asyn
     () => h.provider.exchangeAuthorizationCode(CLIENT_A, raw, undefined, CLIENT_A.redirect_uris[0]),
     InvalidGrantError,
   );
+});
+
+// ---------------------------------------------------------------------------
+// RFC 8707 resource: tokens are issued for, and accepted from, this server only
+// ---------------------------------------------------------------------------
+
+const FOREIGN = 'https://other-mcp.example/mcp';
+
+test('isResourceOfThisServer: the issuer scheme and port, on a host this server answers to', () => {
+  const config = {
+    issuerUrl: new URL('https://drive-mcp.example.com'),
+    allowedHosts: ['drive-mcp.example.com', 'mcp.internal'],
+  };
+  for (const resource of [
+    'https://drive-mcp.example.com',
+    'https://drive-mcp.example.com/',
+    'https://drive-mcp.example.com/mcp',
+    'https://DRIVE-MCP.example.com/mcp',
+    'https://drive-mcp.example.com:443/mcp',
+    'https://mcp.internal/mcp',
+  ]) {
+    assert.equal(isResourceOfThisServer(config, resource), true, resource);
+  }
+  for (const resource of [
+    FOREIGN,
+    'http://drive-mcp.example.com/mcp',
+    'https://drive-mcp.example.com:8443/mcp',
+    'https://drive-mcp.example.com.other.example/mcp',
+    'https://other.example/drive-mcp.example.com',
+    'urn:drive-mcp.example.com',
+    'not a url',
+    '',
+  ]) {
+    assert.equal(isResourceOfThisServer(config, resource), false, resource);
+  }
+});
+
+test('isResourceOfThisServer: every loopback spelling of a loopback issuer, same port only', () => {
+  const config = {
+    issuerUrl: new URL('http://localhost:3100'),
+    allowedHosts: ['localhost', '127.0.0.1', '[::1]'],
+  };
+  for (const resource of ['http://localhost:3100/', 'http://127.0.0.1:3100/mcp', 'http://[::1]:3100/mcp']) {
+    assert.equal(isResourceOfThisServer(config, resource), true, resource);
+  }
+  for (const resource of ['http://127.0.0.1:3101/mcp', 'http://localhost/mcp', 'https://localhost:3100/mcp']) {
+    assert.equal(isResourceOfThisServer(config, resource), false, resource);
+  }
+});
+
+test('authorize refuses another server as the resource before redirecting to Google', async () => {
+  const h = makeHarness();
+  let redirectedTo: string | undefined;
+  const res = { redirect: (url: string) => void (redirectedTo = url) } as unknown as Response;
+  await assert.rejects(
+    () =>
+      h.provider.authorize(
+        CLIENT_A,
+        {
+          state: 'client-state-1',
+          codeChallenge: 'challenge-1',
+          redirectUri: CLIENT_A.redirect_uris[0],
+          resource: new URL(FOREIGN),
+        },
+        res,
+      ),
+    InvalidTargetError,
+  );
+  assert.equal(redirectedTo, undefined, 'no consent redirect');
+});
+
+/** A code bound to another server can only predate the check at /authorize. */
+async function plantForeignCode(h: Harness): Promise<string> {
+  await h.store.upsertUser(makeUser('sub-1'));
+  const raw = `test-code-${Math.random().toString(36).slice(2)}`;
+  const now = Date.now();
+  await h.store.saveAuthorizationCode({
+    codeHash: sha256Hex(raw),
+    clientId: CLIENT_A.client_id,
+    sub: 'sub-1',
+    codeChallenge: 'challenge-1',
+    redirectUri: CLIENT_A.redirect_uris[0],
+    scopes: [DRIVE_SCOPE],
+    resource: FOREIGN,
+    createdAt: now,
+    expiresAt: now + 60_000,
+    challengeLookups: 0,
+  });
+  return raw;
+}
+
+test('exchangeAuthorizationCode refuses a code bound to another server', async () => {
+  const h = makeHarness();
+  const raw = await plantForeignCode(h);
+  await assert.rejects(
+    () => h.provider.exchangeAuthorizationCode(CLIENT_A, raw, undefined, CLIENT_A.redirect_uris[0]),
+    InvalidGrantError,
+  );
+});
+
+test('exchangeRefreshToken refuses a grant bound to another server and leaves it in place', async () => {
+  const h = makeHarness();
+  await h.store.upsertUser(makeUser('sub-1'));
+  const raw = 'mcp_rt_foreign';
+  const record = {
+    tokenHash: sha256Hex(raw),
+    clientId: CLIENT_A.client_id,
+    sub: 'sub-1',
+    scopes: [DRIVE_SCOPE],
+    familyId: 'family-foreign',
+    createdAt: Date.now(),
+    expiresAt: Date.now() + 3600_000,
+    resource: FOREIGN,
+  };
+  await h.store.saveRefreshToken(record);
+  await assert.rejects(() => h.provider.exchangeRefreshToken(CLIENT_A, raw), InvalidGrantError);
+  assert.deepEqual(await h.store.getRefreshToken(record.tokenHash), record, 'not rotated or revoked');
+});
+
+test('verifyAccessToken refuses a token bound to another server; a token with no resource still works', async () => {
+  const h = makeHarness();
+  await h.store.upsertUser(makeUser('sub-1'));
+  const base = {
+    clientId: CLIENT_A.client_id,
+    sub: 'sub-1',
+    scopes: [DRIVE_SCOPE],
+    expiresAt: Date.now() + 3600_000,
+    familyId: 'family-1',
+  };
+  await h.store.saveAccessToken({ ...base, tokenHash: sha256Hex('mcp_at_foreign'), resource: FOREIGN });
+  await assert.rejects(() => h.provider.verifyAccessToken('mcp_at_foreign'), InvalidTokenError);
+
+  await h.store.saveAccessToken({ ...base, tokenHash: sha256Hex('mcp_at_unbound') });
+  const info = await h.provider.verifyAccessToken('mcp_at_unbound');
+  assert.equal(info.resource, undefined);
+  assert.equal(info.extra?.sub, 'sub-1');
 });

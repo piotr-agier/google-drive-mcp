@@ -1,12 +1,13 @@
 // ---------------------------------------------------------------------------
 // TeamOAuthProvider — the OAuthServerProvider behind the SDK's mcpAuthRouter.
 //
-// Division of labor with the SDK (v1.26): the SDK validates redirect_uri
+// Division of labor with the SDK (v1.32): the SDK validates redirect_uri
 // against the registered client at /authorize, authenticates the client at
 // /token, and verifies PKCE S256 itself via challengeForAuthorizationCode
 // (skipLocalPkceValidation stays unset). Everything the SDK deliberately does
 // NOT do is enforced here: binding codes to the client that exchanges them,
-// re-validating redirect_uri and resource at exchange time, single-use
+// re-validating redirect_uri and resource at exchange time, issuing and
+// accepting tokens for this server's own resource only, single-use
 // consumption, refresh-token rotation with reuse detection, and mapping the
 // bearer token to a team user.
 // ---------------------------------------------------------------------------
@@ -54,6 +55,31 @@ export interface TeamProviderDeps {
   config: TeamConfig;
 }
 
+/**
+ * Whether an RFC 8707 `resource` names this server: the issuer's scheme and
+ * port, on a host this server answers to (the issuer's host, the loopback
+ * spellings for a loopback issuer, and MCP_HTTP_ALLOWED_HOSTS). The path is
+ * not compared: the issuer has to sit at the root of its host, so every path
+ * there belongs to this deployment. Clients send either the protected-resource
+ * metadata's value (the issuer URL) or the MCP endpoint, and both pass.
+ */
+export function isResourceOfThisServer(
+  config: Pick<TeamConfig, 'issuerUrl' | 'allowedHosts'>,
+  resource: string,
+): boolean {
+  let url: URL;
+  try {
+    url = new URL(resource);
+  } catch {
+    return false;
+  }
+  return (
+    url.protocol === config.issuerUrl.protocol &&
+    url.port === config.issuerUrl.port &&
+    config.allowedHosts.includes(url.hostname)
+  );
+}
+
 export class TeamOAuthProvider implements OAuthServerProvider {
   constructor(private readonly deps: TeamProviderDeps) {}
 
@@ -97,6 +123,11 @@ export class TeamOAuthProvider implements OAuthServerProvider {
     params: AuthorizationParams,
     res: Response,
   ): Promise<void> {
+    // Thrown here, the SDK redirects back to the client with invalid_target
+    // before the member ever sees Google's consent screen.
+    if (params.resource && !this.isOwnResource(params.resource.href)) {
+      throw new InvalidTargetError('This server issues tokens only for itself.');
+    }
     const scopes = this.resolveRequestedScopes(params.scopes);
     const googleState = mintState();
     const now = Date.now();
@@ -159,6 +190,11 @@ export class TeamOAuthProvider implements OAuthServerProvider {
     if (resource !== undefined && resource.href !== code.resource) {
       throw new InvalidTargetError('resource does not match the authorization request.');
     }
+    // /authorize refuses another server's resource; a code issued before that
+    // check existed may still carry one.
+    if (code.resource !== undefined && !this.isOwnResource(code.resource)) {
+      throw new InvalidGrantError('This authorization was issued for another server.');
+    }
     return this.mintTokenPair({
       clientId: client.client_id,
       sub: code.sub,
@@ -193,6 +229,11 @@ export class TeamOAuthProvider implements OAuthServerProvider {
     // per-request); otherwise inherit the grant's bound resource.
     if (resource !== undefined && resource.href !== record.resource) {
       throw new InvalidTargetError('resource does not match the token grant.');
+    }
+    // A grant bound to another server can only predate the check at
+    // /authorize. Refused, not revoked: nothing in the store changes.
+    if (record.resource !== undefined && !this.isOwnResource(record.resource)) {
+      throw new InvalidGrantError('This grant was issued for another server.');
     }
     // Scope narrowing only (RFC 6749 §6): a request may shrink the scope of the
     // ISSUED access token but never the underlying grant. The narrowing applies
@@ -241,6 +282,12 @@ export class TeamOAuthProvider implements OAuthServerProvider {
       await this.deps.store.deleteAccessToken(tokenHash);
       throw new InvalidTokenError('Access token has expired.');
     }
+    // The audience check. requireBearerAuth's own (expectedResource) would
+    // also refuse every token without a resource, and compares whole URLs, so
+    // it cannot accept both forms clients send.
+    if (record.resource !== undefined && !this.isOwnResource(record.resource)) {
+      throw new InvalidTokenError('Access token was not issued for this server.');
+    }
     const user = await this.deps.store.getUser(record.sub);
     if (!user || user.needsReauth) {
       // The Google grant behind this token is gone; 401 here makes the MCP
@@ -280,6 +327,10 @@ export class TeamOAuthProvider implements OAuthServerProvider {
   // -------------------------------------------------------------------------
   // Internals
   // -------------------------------------------------------------------------
+
+  private isOwnResource(resource: string): boolean {
+    return isResourceOfThisServer(this.deps.config, resource);
+  }
 
   private resolveRequestedScopes(requested: string[] | undefined): string[] {
     const configured = this.deps.config.advertisedScopes;

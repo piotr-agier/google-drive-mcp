@@ -11,6 +11,7 @@ import type { GoogleIdp, GoogleTokenResult } from '../../src/auth/team/googleIdp
 import { InMemoryTeamStore } from '../../src/auth/team/memoryStore.js';
 import { createTeamRuntime, type TeamRuntime } from '../../src/auth/team/runtime.js';
 import { parseStoreKey, TeamStoreKeyError } from '../../src/auth/team/storeCipher.js';
+import { sha256Hex } from '../../src/auth/team/tokens.js';
 
 // ---------------------------------------------------------------------------
 // Full two-hop OAuth flow over real HTTP: discovery → dynamic client
@@ -93,12 +94,12 @@ async function registerClient(baseUrl: string): Promise<string> {
   return body.client_id;
 }
 
-/** Drive /authorize → Google consent redirect; returns our Google-hop state. */
-async function startAuthorize(
+function authorizeUrl(
   flow: Flow,
   challenge: string,
-  clientState = 'mcp-client-state',
-): Promise<string> {
+  clientState: string,
+  resource?: string,
+): URL {
   const url = new URL(`${flow.baseUrl}/authorize`);
   url.searchParams.set('client_id', flow.clientId);
   url.searchParams.set('response_type', 'code');
@@ -107,7 +108,18 @@ async function startAuthorize(
   url.searchParams.set('code_challenge_method', 'S256');
   url.searchParams.set('state', clientState);
   url.searchParams.set('scope', DRIVE_SCOPE);
-  const res = await fetch(url, { redirect: 'manual' });
+  if (resource !== undefined) url.searchParams.set('resource', resource);
+  return url;
+}
+
+/** Drive /authorize → Google consent redirect; returns our Google-hop state. */
+async function startAuthorize(
+  flow: Flow,
+  challenge: string,
+  clientState = 'mcp-client-state',
+  resource?: string,
+): Promise<string> {
+  const res = await fetch(authorizeUrl(flow, challenge, clientState, resource), { redirect: 'manual' });
   assert.equal(res.status, 302);
   const location = new URL(res.headers.get('location')!);
   assert.equal(location.origin, 'https://fake-google.example');
@@ -525,5 +537,156 @@ describe('Team mode — encrypted file store', () => {
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  });
+});
+
+// RFC 8707: a client names the server it wants a token for in `resource`. This
+// server issues tokens for itself only, and accepts none bound to another.
+describe('Team mode — tokens are issued for this server only', () => {
+  const ISSUER = 'http://127.0.0.1:3100/';
+  const FOREIGN = 'https://other-mcp.example/mcp';
+  let httpServer: HttpServer;
+  let sessions: Map<string, any>;
+  let runtime: TeamRuntime;
+  let store: InMemoryTeamStore;
+  let flow: Flow;
+
+  before(async () => {
+    const mod = await import('../../src/index.js');
+    store = new InMemoryTeamStore();
+    runtime = await createTeamRuntime(makeConfig(), { store, idp: new FakeIdp() });
+    const created = mod.createHttpApp('127.0.0.1', { teamAuth: runtime });
+    sessions = created.sessions;
+    await new Promise<void>((resolve) => {
+      httpServer = created.app.listen(0, '127.0.0.1', () => resolve());
+    });
+    const addr = httpServer.address();
+    const baseUrl = `http://127.0.0.1:${(addr as { port: number }).port}`;
+    flow = { baseUrl, clientId: await registerClient(baseUrl) };
+    const now = new Date().toISOString();
+    await store.upsertUser({
+      sub: 'google-sub-carol',
+      email: 'carol@example.com',
+      googleRefreshToken: 'g-refresh-carol',
+      grantedScopes: [DRIVE_SCOPE],
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+
+  after(async () => {
+    runtime.stop();
+    for (const [, session] of sessions) {
+      await session.transport.close();
+      await session.server.close();
+    }
+    sessions.clear();
+    await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+  });
+
+  async function signIn(resource?: string): Promise<{ access_token: string; refresh_token: string }> {
+    const { verifier, challenge } = pkcePair();
+    const googleState = await startAuthorize(flow, challenge, 'st', resource);
+    const code = (await completeCallback(flow, googleState)).searchParams.get('code')!;
+    const res = await exchangeCode(flow, code, verifier);
+    assert.equal(res.status, 200);
+    return res.json();
+  }
+
+  async function initialize(bearer: string): Promise<globalThis.Response> {
+    return fetch(`${flow.baseUrl}/mcp`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+        Authorization: `Bearer ${bearer}`,
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        method: 'initialize',
+        params: {
+          protocolVersion: '2025-03-26',
+          capabilities: {},
+          clientInfo: { name: 'test', version: '1.0' },
+        },
+        id: 1,
+      }),
+    });
+  }
+
+  for (const resource of [
+    FOREIGN,
+    'http://127.0.0.1:4000/mcp',
+    'https://127.0.0.1:3100/mcp',
+    'http://127.0.0.1.example/mcp',
+  ]) {
+    it(`refuses /authorize for ${resource}, before Google is involved`, async () => {
+      const { challenge } = pkcePair();
+      const res = await fetch(authorizeUrl(flow, challenge, 'st-refused', resource), {
+        redirect: 'manual',
+      });
+      assert.equal(res.status, 302);
+      const back = new URL(res.headers.get('location')!);
+      assert.equal(back.origin + back.pathname, CLIENT_REDIRECT, 'error goes back to the client, not to Google');
+      assert.equal(back.searchParams.get('error'), 'invalid_target');
+      assert.equal(back.searchParams.get('state'), 'st-refused');
+      assert.equal(back.searchParams.get('code'), null);
+    });
+  }
+
+  // The forms real clients send: none (older clients), the protected-resource
+  // metadata's own value (the SDK client), the MCP endpoint (the spec's
+  // example), and a loopback spelling the Host allowlist accepts.
+  for (const resource of [undefined, ISSUER, 'http://127.0.0.1:3100/mcp', 'http://localhost:3100/mcp']) {
+    it(`issues a working token for ${resource ?? 'no resource'}`, async () => {
+      const tokens = await signIn(resource);
+      const res = await initialize(tokens.access_token);
+      assert.equal(res.status, 200);
+      await res.text();
+    });
+  }
+
+  // A token or grant bound to another server can only exist from before the
+  // check at /authorize: plant one in the store directly.
+  it('answers 401 on /mcp for an access token bound to another server', async () => {
+    const raw = `mcp_at_${randomBytes(24).toString('base64url')}`;
+    await store.saveAccessToken({
+      tokenHash: sha256Hex(raw),
+      clientId: flow.clientId,
+      sub: 'google-sub-carol',
+      scopes: [DRIVE_SCOPE],
+      expiresAt: Date.now() + 3600_000,
+      familyId: 'family-foreign-access',
+      resource: FOREIGN,
+    });
+    const res = await initialize(raw);
+    assert.equal(res.status, 401);
+    assert.match(res.headers.get('www-authenticate') ?? '', /invalid_token/);
+    await res.text();
+  });
+
+  it('refuses to refresh a grant bound to another server', async () => {
+    const raw = `mcp_rt_${randomBytes(24).toString('base64url')}`;
+    await store.saveRefreshToken({
+      tokenHash: sha256Hex(raw),
+      clientId: flow.clientId,
+      sub: 'google-sub-carol',
+      scopes: [DRIVE_SCOPE],
+      familyId: 'family-foreign-refresh',
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 3600_000,
+      resource: FOREIGN,
+    });
+    const res = await fetch(`${flow.baseUrl}/token`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'refresh_token',
+        client_id: flow.clientId,
+        refresh_token: raw,
+      }).toString(),
+    });
+    assert.equal(res.status, 400);
+    assert.equal((await res.json()).error, 'invalid_grant');
   });
 });

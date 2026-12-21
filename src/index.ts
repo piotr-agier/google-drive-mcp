@@ -1549,7 +1549,9 @@ function createHttpApp(host: string, options?: CreateHttpAppOptions) {
   // Bearer guard for the three /mcp routes only — an app.use() would break the
   // AS routes mounted above, which are unauthenticated by design. The
   // resource_metadata pointer in WWW-Authenticate is what tells MCP clients
-  // where to start the OAuth flow after a 401.
+  // where to start the OAuth flow after a 401. The token's audience (its RFC
+  // 8707 resource) is checked in TeamOAuthProvider.verifyAccessToken, not with
+  // the SDK's expectedResource, which would refuse tokens without a resource.
   const mcpGuards = teamAuth
     ? [
         requireBearerAuth({

@@ -86,6 +86,7 @@ describe('Documentation reference', () => {
     path.join(repositoryRoot, 'README.md'),
     path.join(repositoryRoot, 'SECURITY.md'),
     path.join(repositoryRoot, 'CHANGELOG.md'),
+    path.join(repositoryRoot, 'ROADMAP.md'),
     ...markdownFiles(path.join(repositoryRoot, 'docs')),
   ];
 

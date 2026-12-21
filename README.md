@@ -166,6 +166,7 @@ See the [development guide](docs/development.md) to build and test the project.
 
 - Report defects and request features in [GitHub Issues](https://github.com/piotr-agier/google-drive-mcp/issues).
 - Review released changes in the [changelog](CHANGELOG.md).
+- See what is planned, and what is not, in the [roadmap](ROADMAP.md).
 - Contributions are welcome through pull requests.
 
 ## License

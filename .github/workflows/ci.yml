@@ -50,6 +50,24 @@ jobs:
       - name: Test
         run: npm test
 
+  audit:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      # Reads package-lock.json only, so nothing is installed. Fails on a high
+      # or critical advisory in a production dependency: those are what
+      # `npm ci --omit=dev` puts in the Docker image. Dev-only dependencies are
+      # left out, as they reach neither the image nor an install from npm.
+      - name: Audit production dependencies
+        run: npm audit --omit=dev --audit-level=high
+
   docker-build:
     runs-on: ubuntu-latest
 

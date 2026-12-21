@@ -66,20 +66,23 @@
         "node": ">=18"
     },
     "overrides": {
-        "google-auth-library": "$google-auth-library"
+        "google-auth-library": "$google-auth-library",
+        "googleapis-common": {
+            "gaxios": "^7.1.4"
+        }
     },
     "dependencies": {
-        "@modelcontextprotocol/sdk": "^1.24.0",
+        "@modelcontextprotocol/sdk": "^1.32.3",
         "@types/express": "^5.0.3",
-        "express": "^5.1.0",
+        "express": "^5.3.0",
         "google-auth-library": "^10.2.0",
         "googleapis": "^173.0.0",
         "jszip": "^3.10.1",
         "open": "^10.2.0",
         "pdf-lib": "^1.17.1",
         "punycode": "^2.3.1",
-        "uuid": "^11.0.3",
-        "zod": "^3.25.76"
+        "uuid": "^11.1.1",
+        "zod": "^4.6.7"
     },
     "devDependencies": {
         "@types/node": "^22.9.3",

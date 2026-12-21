@@ -45,8 +45,10 @@ describe('text-file edits', () => {
       };
     });
     files.update._setImpl(async (p: any) => {
-      // googleapis sends no media for a falsy body.
-      if (p.media?.body) remoteWrite(p.media.body.toString());
+      // googleapis sends no media for a falsy body. The mock has drained a
+      // stream by now; the one sent for empty content is the only stream here.
+      const body = p.media?.body;
+      if (body) remoteWrite(typeof body.pipe === 'function' ? '' : body.toString());
       return { data: { id: 'f', name: 'notes.md', modifiedTime: 'now', headRevisionId: `rev-${revision}` } };
     });
   });

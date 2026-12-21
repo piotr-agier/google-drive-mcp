@@ -63,20 +63,17 @@
         "lint:eslint": "eslint src/"
     },
     "engines": {
-        "node": ">=18"
+        "node": ">=22"
     },
     "overrides": {
-        "google-auth-library": "$google-auth-library",
-        "googleapis-common": {
-            "gaxios": "^7.1.4"
-        }
+        "google-auth-library": "$google-auth-library"
     },
     "dependencies": {
         "@modelcontextprotocol/sdk": "^1.32.3",
         "@types/express": "^5.0.3",
         "express": "^5.3.0",
-        "google-auth-library": "^10.2.0",
-        "googleapis": "^173.0.0",
+        "google-auth-library": "^11.4.1",
+        "googleapis": "^191.0.0",
         "jszip": "^3.10.1",
         "open": "^10.2.0",
         "pdf-lib": "^1.17.1",

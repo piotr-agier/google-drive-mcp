@@ -4,16 +4,20 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Breaking Changes
+
+- **runtime:** Node.js 22 or later is required, up from 18. Node.js 18 and 20 are past end of life, and the Google client releases that carry current fixes (`googleapis` 191, `google-auth-library` 11, `gaxios` 8) require Node.js 22. The Docker image already runs Node.js 22, and CI tests 22 and 24. On an older Node.js, npm warns at install and the server is untested; upgrade Node.js before updating.
+
 ### Fixed
 
-- **deps:** production dependencies no longer carry a known advisory. `npm audit --omit=dev` reported 19 against the 2.16.0 lockfile, 2 critical and 8 high, and now reports none. The lockfile is what the Docker image and any `npm ci` deployment install, so **rebuild the image, or run `npm ci` again, to pick the fixes up**; a fresh `npx` or `npm install -g` resolves current versions without it. What matters to an HTTP or team deployment:
+- **deps:** production dependencies no longer carry a known advisory. `npm audit --omit=dev` reported 19 against the 2.16.0 lockfile, 2 critical and 8 high, and now reports none. The lockfile is what the Docker image and any `npm ci` deployment install, so **rebuild the image, or run `npm ci` again, to pick the fixes up**. An install from npm (`npx`, `npm install -g`) gets them by updating to this release, and resolves with no advisory either. What matters to an HTTP or team deployment:
   - `@modelcontextprotocol/sdk` 1.26.0 → 1.32.3. One request within the size limit could exhaust server memory during validation ([GHSA-46jr-4wx8-v453](https://github.com/advisories/GHSA-46jr-4wx8-v453)), and a JSON-RPC batch had no length limit ([GHSA-f897-62hf-6gxq](https://github.com/advisories/GHSA-f897-62hf-6gxq)). A batch of more than 100 messages is now refused with HTTP 400. `--max-body-bytes` still sets the body limit on `/mcp`.
   - `zod` 3.25.76 → 4.6.7. Validating an oversized collection could exhaust memory ([GHSA-mrhx-c7xc-m3w5](https://github.com/advisories/GHSA-mrhx-c7xc-m3w5)); every tool validates its arguments with zod. The fix exists only in zod 4, see Changed below.
   - `express` 5.2.1 → 5.3.0 with `proxy-addr` 2.0.8 (critical, [GHSA-jqcg-44mw-7w3h](https://github.com/advisories/GHSA-jqcg-44mw-7w3h)), `body-parser` 2.4.0, `path-to-regexp` 8.4.2 and `qs` 6.17.2: client-address spoofing behind a trusted proxy, and denial of service in body parsing and route matching.
   - `express-rate-limit` 8.7.6 with `ip-address` 10.7.7, behind the rate limits of the team-mode OAuth routes.
-  - `hono` 4.13.27 and `@hono/node-server` 2.1.13, which the SDK's HTTP transport runs on. `@hono/node-server` has no fixed 1.x release, and 2.x declares Node.js 20 or later. The SDK's own range already gives 2.x to a fresh install from npm; the lockfile now does the same. The Docker image runs Node.js 22.
+  - `hono` 4.13.27 and `@hono/node-server` 2.1.13, which the SDK's HTTP transport runs on.
 
-  Also updated: `cross-spawn` 7.1.2 (critical, Windows only, and used only by the SDK's client transport, which this server does not start), `fast-uri` 3.1.9 and `uuid` 11.1.1. `googleapis-common` pins `gaxios` 7.1.3, which declared `rimraf` as a runtime dependency by mistake and brought `glob`, `minimatch` and `brace-expansion` with it; an npm override now resolves it to the `gaxios` 7.3.1 that `google-auth-library` already uses, and those four packages leave the production tree. The override applies to lockfile installs only. An install from npm still gets `gaxios` 7.1.3 until `googleapis` moves off that pin, which needs Node.js 22.
+  Also updated: `cross-spawn` 7.1.2 (critical, Windows only, and used only by the SDK's client transport, which this server does not start), `fast-uri` 3.1.9 and `uuid` 11.1.1. `googleapis` 173 → 191 and `google-auth-library` 10.9.1 → 11.4.1 bring a single `gaxios` 8.4.0. `googleapis` 173 came with a pinned `gaxios` 7.1.3, which declared `rimraf` as a runtime dependency by mistake and brought `glob`, `minimatch` and `brace-expansion` with it, all three with advisories; those four packages leave the production tree. The Google client majors change nothing but the Node.js minimum (see Breaking Changes), and no code change was needed for them.
 
 ### Changed
 

@@ -4,7 +4,7 @@ This guide covers the Google Cloud project, OAuth credentials, and package insta
 
 ## Requirements
 
-- **Node.js**: Version 18 or higher (LTS recommended)
+- **Node.js**: Version 22 or higher
 - **Google Cloud Project**: With the following APIs enabled:
   - Google Drive API
   - Google Docs API

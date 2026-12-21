@@ -4,18 +4,7 @@ import JSZip from 'jszip';
 import type { ToolDefinition, ToolContext, ToolResult } from '../types.js';
 import { errorResponse } from '../types.js';
 import { escapeDriveQuery, isTextMime, ALL_DRIVES_LIST_PARAMS, DRIVE_ORDER_BY_VALUES } from '../utils.js';
-import {
-  TEXT_FILE_META_FIELDS,
-  codePointLength,
-  diagnoseLineEndings,
-  findTextMatches,
-  loadTextForEdit,
-  locateTextMatches,
-  replaceTextMatches,
-  textRevisionLine,
-  writeTextContent,
-  type TextFileMeta,
-} from './text-content.js';
+import { downloadTextContent, writeTextContent } from './text-content.js';
 import { uploadImageToDrive } from '../utils/driveImageUpload.js';
 import { withRetry, UPLOAD_TIMEOUT_MS } from '../utils/retry.js';
 import { describeCreateFailure, describeGoogleError } from '../utils/googleError.js';
@@ -606,95 +595,6 @@ function revisionIdOf(doc: { revisionId?: string | null } | null | undefined): s
 
 function writeControlFor(ifRevisionId?: string): { writeControl?: { requiredRevisionId: string } } {
   return ifRevisionId ? { writeControl: { requiredRevisionId: ifRevisionId } } : {};
-}
-
-const GOOGLE_DOC_MIME_TYPE = 'application/vnd.google-apps.document';
-
-// Matches a text-file dry run lists by position before it only counts them.
-const MAX_LISTED_TEXT_MATCHES = 20;
-
-/** Metadata that tells the tools serving Google Docs and text/* files which one they were given. */
-async function getEditTarget(ctx: ToolContext, fileId: string, toolName: string): Promise<TextFileMeta> {
-  try {
-    const response = await withRetry(
-      (signal) => ctx.getDrive().files.get({
-        fileId,
-        fields: TEXT_FILE_META_FIELDS,
-        supportsAllDrives: true
-      }, { signal }),
-      ctx.runtimeConfig,
-      `drive.files.get(${toolName}.mimeCheck)`,
-      ctx.log
-    );
-    return response.data;
-  } catch {
-    // Under the drive.file scope, metadata reads fail for Google Docs the app
-    // did not create. Fall back to the Docs API path (documents scope), which
-    // is unaffected by drive.file — restoring pre-text-file-support behavior.
-    return { mimeType: GOOGLE_DOC_MIME_TYPE };
-  }
-}
-
-/** findAndReplaceInDoc on a text/* file: one download, at most one upload. */
-async function findAndReplaceInTextFile(
-  ctx: ToolContext,
-  target: TextFileMeta,
-  a: z.infer<typeof FindAndReplaceInDocSchema>,
-): Promise<ToolResult> {
-  if (a.tabId) {
-    return errorResponse('tabId is not supported for text files');
-  }
-  const loaded = await loadTextForEdit(ctx.getDrive(), a.documentId, target, a.ifRevisionId);
-  if ('error' in loaded) {
-    return errorResponse(loaded.error);
-  }
-  const { text } = loaded;
-  const fileName = target.name || 'unknown';
-  const matches = findTextMatches(text, a.findText, a.matchCase);
-  const zeroMatchHint = (): string => {
-    if (matches.length > 0) return '';
-    const hint = diagnoseLineEndings(text, a.findText, a.matchCase) ?? diagnoseZeroMatch(text, a.findText, a.matchCase);
-    return hint ? `\nLikely cause: ${hint}.` : '';
-  };
-
-  if (a.dryRun) {
-    let message = `Dry run: found ${matches.length} occurrence(s) of "${a.findText}" in ${fileName}.${zeroMatchHint()}`;
-    const located = locateTextMatches(text, matches, MAX_LISTED_TEXT_MATCHES);
-    for (const { offset, line } of located) message += `\n- offset ${offset} (line ${line})`;
-    if (matches.length > located.length) message += `\n- and ${matches.length - located.length} more`;
-    return {
-      content: [{ type: 'text', text: `${message}\n${textRevisionLine(target.headRevisionId)}` }],
-      isError: false,
-    };
-  }
-
-  if (a.expectedCount !== undefined && matches.length !== a.expectedCount) {
-    let message = `Aborted without writing: expectedCount=${a.expectedCount} but found ${matches.length} occurrence(s) of "${a.findText}".${zeroMatchHint()}`;
-    if (matches.length > a.expectedCount) {
-      message += ' The extra matches may be substring collisions elsewhere in the file — use a longer, unique findText.';
-    }
-    return errorResponse(message);
-  }
-
-  if (matches.length === 0) {
-    return {
-      content: [{ type: 'text', text: `Replaced 0 occurrence(s) of "${a.findText}" in ${fileName}.${zeroMatchHint()}` }],
-      isError: false,
-    };
-  }
-
-  const updated = replaceTextMatches(text, matches, a.replaceText);
-  if (updated === text) {
-    return {
-      content: [{ type: 'text', text: `Found ${matches.length} occurrence(s) of "${a.findText}" in ${fileName}, already equal to replaceText. Nothing was written.\n${textRevisionLine(target.headRevisionId)}` }],
-      isError: false,
-    };
-  }
-  const revisionId = await writeTextContent(ctx.getDrive(), a.documentId, target.mimeType!, updated);
-  return {
-    content: [{ type: 'text', text: `Replaced ${matches.length} occurrence(s) of "${a.findText}" in ${fileName}.\n${textRevisionLine(revisionId)}` }],
-    isError: false,
-  };
 }
 
 // Execute batch update for Google Docs
@@ -2150,12 +2050,10 @@ const InsertTextSchema = z.object({
   textToFind: z.string().min(1).optional(),
   matchInstance: z.number().int().min(1).optional().default(1),
   position: z.enum(['before', 'after']).optional().default('after'),
-  // Text files only. false is the same as leaving it out.
-  atEnd: z.boolean().optional(),
   tabId: z.string().optional(),
   ifRevisionId: z.string().optional()
-}).refine(data => [data.index !== undefined, data.textToFind !== undefined, data.atEnd === true].filter(Boolean).length === 1, {
-  message: "Provide exactly one of index, textToFind or atEnd"
+}).refine(data => (data.index !== undefined) !== (data.textToFind !== undefined), {
+  message: "Provide exactly one of index or textToFind"
 });
 
 const DeleteRangeSchema = z.object({
@@ -2586,19 +2484,18 @@ export const toolDefinitions: ToolDefinition[] = [
   },
   {
     name: "insertText",
-    description: "Insert text at a specific index (surgical edit, doesn't replace whole file). Works on Google Docs and text/* files (e.g. text/plain, text/markdown). Index semantics differ by file type: Google Docs use the Docs API's 1-based structural position (includes structural elements); text files use a 0-based Unicode code point (character) offset into the file content. To append to a text file, pass atEnd: true instead of an index. For multi-tab Google Docs, specify tabId to target a specific tab — tabId is not supported on text files.",
+    description: "Insert text at a specific index (surgical edit, doesn't replace whole file). Works on Google Docs and text/* files (e.g. text/plain, text/markdown). Index semantics differ by file type: Google Docs use the Docs API's 1-based structural position (includes structural elements); text files use a 0-based Unicode code point (character) offset into the file content. For multi-tab Google Docs, specify tabId to target a specific tab — tabId is not supported on text files.",
     inputSchema: {
       type: "object",
       properties: {
         documentId: { type: "string", description: "The Google Doc or text file ID" },
         text: { type: "string", description: "Text to insert" },
-        index: { type: "number", description: "Position to insert at. Google Docs: 1-based Docs API structural index. Text files: 0-based Unicode code point (character) offset. Provide exactly one of index, textToFind or atEnd." },
-        atEnd: { type: "boolean", description: "Text files only: append the text at the end of the file, without knowing its length. The text is added exactly as given, so start it with a line break if the file may not end with one." },
+        index: { type: "number", description: "Position to insert at. Google Docs: 1-based Docs API structural index. Text files: 0-based Unicode code point (character) offset. Provide exactly one of index or textToFind." },
         textToFind: { type: "string", description: "Google Docs only: locate the insertion point by text instead of index (exact, case-sensitive match). Combine with position (before/after) and matchInstance. If the match ends at the document's final paragraph break, 'after' inserts just before that break." },
         matchInstance: { type: "number", description: "Which instance of textToFind (default: 1)" },
         position: { type: "string", enum: ["before", "after"], description: "Insert before or after the matched text (default: after). Only used with textToFind." },
         tabId: { type: "string", description: "Optional. Google Docs only — Tab ID to insert into (from listDocumentTabs). If omitted, inserts into the first/default tab. Not supported on text files." },
-        ifRevisionId: { type: "string", description: "Optional optimistic lock: a revisionId from readGoogleDoc, getGoogleDocContent, getGoogleDocContentPaginated, or getDocumentInfo. The write fails cleanly if the document changed since that read. Valid for 24 hours, and only for the account that read it. Text files: pass the revisionId from readTextFile or from the last write; this server checks it just before uploading, so it is not atomic and a write landing in between is not caught." }
+        ifRevisionId: { type: "string", description: "Optional optimistic lock: a revisionId from readGoogleDoc, getGoogleDocContent, getGoogleDocContentPaginated, or getDocumentInfo. The write fails cleanly if the document changed since that read. Valid for 24 hours, and only for the account that read it. Google Docs only." }
       },
       required: ["documentId", "text"]
     }
@@ -2615,7 +2512,7 @@ export const toolDefinitions: ToolDefinition[] = [
         textToFind: { type: "string", description: "Google Docs only: delete the matched text instead of an index range (exact, case-sensitive match). Combine with matchInstance. A match that ends with the document's final paragraph break is trimmed to keep that break, since Docs does not allow deleting it." },
         matchInstance: { type: "number", description: "Which instance of textToFind (default: 1)" },
         tabId: { type: "string", description: "Optional. Google Docs only — Tab ID to delete from (from listDocumentTabs). If omitted, deletes from the first/default tab. Not supported on text files." },
-        ifRevisionId: { type: "string", description: "Optional optimistic lock: a revisionId from readGoogleDoc, getGoogleDocContent, getGoogleDocContentPaginated, or getDocumentInfo. The write fails cleanly if the document changed since that read. Valid for 24 hours, and only for the account that read it. Text files: pass the revisionId from readTextFile or from the last write; this server checks it just before uploading, so it is not atomic and a write landing in between is not caught." }
+        ifRevisionId: { type: "string", description: "Optional optimistic lock: a revisionId from readGoogleDoc, getGoogleDocContent, getGoogleDocContentPaginated, or getDocumentInfo. The write fails cleanly if the document changed since that read. Valid for 24 hours, and only for the account that read it. Google Docs only." }
       },
       required: ["documentId"]
     }
@@ -2745,18 +2642,18 @@ export const toolDefinitions: ToolDefinition[] = [
   },
   {
     name: "findAndReplaceInDoc",
-    description: "Find and replace text in a Google Doc or a text/* file (e.g. text/plain, text/markdown). In a text file, matching is literal, findText may span lines (write line breaks as the file has them, \\n or \\r\\n), a dry run lists where the matches are as 0-based code point offsets, and all replacements go up in one write. The rest applies to Google Docs. Dry-run mode counts matches exactly across body, tables, headers, footers, and footnotes. On zero matches the response explains the likeliest lookalike cause (non-breaking spaces, curly quotes, HTML entities, case). For multi-tab docs, specify tabId to scope replacements to a single tab. When replaceText contains a newline, the write is always locked to the revision its matches were located in — even without an explicit ifRevisionId — since the compiled batch targets indices from that read; a concurrent edit fails the call instead of landing at the wrong offsets.",
+    description: "Find and replace text across a Google Document. Dry-run mode counts matches exactly across body, tables, headers, footers, and footnotes. On zero matches the response explains the likeliest lookalike cause (non-breaking spaces, curly quotes, HTML entities, case). For multi-tab docs, specify tabId to scope replacements to a single tab. When replaceText contains a newline, the write is always locked to the revision its matches were located in — even without an explicit ifRevisionId — since the compiled batch targets indices from that read; a concurrent edit fails the call instead of landing at the wrong offsets.",
     inputSchema: {
       type: "object",
       properties: {
-        documentId: { type: "string", description: "The Google Doc or text file ID" },
+        documentId: { type: "string", description: "The document ID" },
         findText: { type: "string", description: "Text to find" },
         replaceText: { type: "string", description: "Replacement text" },
         matchCase: { type: "boolean", description: "Case-sensitive match (default: false)" },
         dryRun: { type: "boolean", description: "Only count matches, do not modify the document (default: false). Respects tabId scoping." },
-        tabId: { type: "string", description: "Optional. Tab ID to scope replacements to (from listDocumentTabs). If omitted, replaces across all tabs. Not supported on text files." },
-        expectedCount: { type: "number", description: "Optional safety guard: the exact number of occurrences you expect to replace. Counted before writing; on a mismatch the call aborts without modifying the document (catches substring collisions and stale assumptions). On a Google Doc it costs one extra document read per call, and a zero-match result costs one more to diagnose the likeliest cause." },
-        ifRevisionId: { type: "string", description: "Optional optimistic lock: a revisionId from readGoogleDoc, getGoogleDocContent, getGoogleDocContentPaginated, or getDocumentInfo. The write fails cleanly if the document changed since that read. Valid for 24 hours, and only for the account that read it. Text files: pass the revisionId from readTextFile or from the last write; this server checks it just before uploading, so it is not atomic and a write landing in between is not caught." }
+        tabId: { type: "string", description: "Optional. Tab ID to scope replacements to (from listDocumentTabs). If omitted, replaces across all tabs." },
+        expectedCount: { type: "number", description: "Optional safety guard: the exact number of occurrences you expect to replace. Counted before writing; on a mismatch the call aborts without modifying the document (catches substring collisions and stale assumptions). Costs one extra document read per call, and a zero-match result costs one more to diagnose the likeliest cause — this tool is no longer a single API request when the guard is set." },
+        ifRevisionId: { type: "string", description: "Optional optimistic lock: a revisionId from readGoogleDoc, getGoogleDocContent, getGoogleDocContentPaginated, or getDocumentInfo. The write fails cleanly if the document changed since that read. Valid for 24 hours, and only for the account that read it. Google Docs only." }
       },
       required: ["documentId", "findText", "replaceText"]
     }
@@ -3557,14 +3454,29 @@ export async function handleTool(toolName: string, args: Record<string, unknown>
       }
       const a = validation.data;
 
-      const target = await getEditTarget(ctx, a.documentId, 'insertText');
-      const mimeType = target.mimeType || '';
-      const fileName = target.name || 'unknown';
+      let mimeType = '';
+      let fileName = 'unknown';
+      try {
+        const fileMeta = await withRetry(
+          (signal) => ctx.getDrive().files.get({
+            fileId: a.documentId,
+            fields: 'mimeType, name',
+            supportsAllDrives: true
+          }, { signal }),
+          ctx.runtimeConfig,
+          'drive.files.get(insertText.mimeCheck)',
+          ctx.log
+        );
+        mimeType = fileMeta.data.mimeType || '';
+        fileName = fileMeta.data.name || 'unknown';
+      } catch {
+        // Under the drive.file scope, metadata reads fail for Google Docs the app
+        // did not create. Fall back to the Docs API path (documents scope), which
+        // is unaffected by drive.file — restoring pre-text-file-support behavior.
+        mimeType = 'application/vnd.google-apps.document';
+      }
 
-      if (mimeType === GOOGLE_DOC_MIME_TYPE) {
-        if (a.atEnd) {
-          return errorResponse('atEnd is only supported on text files — pass index or textToFind for a Google Doc');
-        }
+      if (mimeType === 'application/vnd.google-apps.document') {
         let index: number;
         let targetNote = '';
         if (a.textToFind !== undefined) {
@@ -3623,28 +3535,29 @@ export async function handleTool(toolName: string, args: Record<string, unknown>
           return errorResponse('tabId is not supported for text files');
         }
         if (a.textToFind !== undefined) {
-          return errorResponse('textToFind targeting is only supported on Google Docs — pass a 0-based index or atEnd for text files');
+          return errorResponse('textToFind targeting is only supported on Google Docs — pass a 0-based index for text files');
+        }
+        if (a.ifRevisionId) {
+          // Silently ignoring the lock is worse than refusing it: the caller
+          // believes the write was guarded when nothing checked it.
+          return errorResponse('ifRevisionId is only supported for Google Docs, not text files');
         }
 
-        const loaded = await loadTextForEdit(ctx.getDrive(), a.documentId, target, a.ifRevisionId);
-        if ('error' in loaded) {
-          return errorResponse(loaded.error);
-        }
+        const content = await downloadTextContent(ctx.getDrive(), a.documentId);
         // Index offsets are 0-based Unicode code points, so edit on the code-point
         // array — slicing the raw JS string (UTF-16 units) would split a surrogate
         // pair and corrupt astral characters (emoji) on write-back.
-        const codePoints = Array.from(loaded.text);
+        const codePoints = Array.from(content);
 
-        const index = a.atEnd ? codePoints.length : a.index!;
-        if (index > codePoints.length) {
-          return errorResponse(`index ${index} is beyond end of file (length ${codePoints.length})`);
+        if (a.index! > codePoints.length) {
+          return errorResponse(`index ${a.index} is beyond end of file (length ${codePoints.length})`);
         }
 
-        const updated = codePoints.slice(0, index).join('') + a.text + codePoints.slice(index).join('');
-        const revisionId = await writeTextContent(ctx.getDrive(), a.documentId, mimeType, updated);
+        const updated = codePoints.slice(0, a.index).join('') + a.text + codePoints.slice(a.index).join('');
+        await writeTextContent(ctx.getDrive(), a.documentId, mimeType, updated);
 
         return {
-          content: [{ type: "text", text: `Successfully inserted ${codePointLength(a.text)} characters at offset ${index} in ${fileName}\n${textRevisionLine(revisionId)}` }],
+          content: [{ type: "text", text: `Successfully inserted ${a.text.length} characters at offset ${a.index} in ${fileName}` }],
           isError: false
         };
       }
@@ -3661,11 +3574,29 @@ export async function handleTool(toolName: string, args: Record<string, unknown>
       }
       const a = validation.data;
 
-      const target = await getEditTarget(ctx, a.documentId, 'deleteRange');
-      const mimeType = target.mimeType || '';
-      const fileName = target.name || 'unknown';
+      let mimeType = '';
+      let fileName = 'unknown';
+      try {
+        const fileMeta = await withRetry(
+          (signal) => ctx.getDrive().files.get({
+            fileId: a.documentId,
+            fields: 'mimeType, name',
+            supportsAllDrives: true
+          }, { signal }),
+          ctx.runtimeConfig,
+          'drive.files.get(deleteRange.mimeCheck)',
+          ctx.log
+        );
+        mimeType = fileMeta.data.mimeType || '';
+        fileName = fileMeta.data.name || 'unknown';
+      } catch {
+        // Under the drive.file scope, metadata reads fail for Google Docs the app
+        // did not create. Fall back to the Docs API path (documents scope), which
+        // is unaffected by drive.file — restoring pre-text-file-support behavior.
+        mimeType = 'application/vnd.google-apps.document';
+      }
 
-      if (mimeType === GOOGLE_DOC_MIME_TYPE) {
+      if (mimeType === 'application/vnd.google-apps.document') {
         let startIndex: number;
         let endIndex: number;
         let targetNote = '';
@@ -3732,27 +3663,29 @@ export async function handleTool(toolName: string, args: Record<string, unknown>
         if (a.textToFind !== undefined) {
           return errorResponse('textToFind targeting is only supported on Google Docs — pass 0-based startIndex/endIndex for text files');
         }
+        if (a.ifRevisionId) {
+          // Silently ignoring the lock is worse than refusing it: the caller
+          // believes the write was guarded when nothing checked it.
+          return errorResponse('ifRevisionId is only supported for Google Docs, not text files');
+        }
 
         const startIndex = a.startIndex!;
         const endIndex = a.endIndex!;
-        const loaded = await loadTextForEdit(ctx.getDrive(), a.documentId, target, a.ifRevisionId);
-        if ('error' in loaded) {
-          return errorResponse(loaded.error);
-        }
+        const content = await downloadTextContent(ctx.getDrive(), a.documentId);
         // Offsets are 0-based Unicode code points, so edit on the code-point array
         // — slicing the raw JS string (UTF-16 units) would split a surrogate pair
         // and corrupt astral characters (emoji) on write-back.
-        const codePoints = Array.from(loaded.text);
+        const codePoints = Array.from(content);
 
         if (endIndex > codePoints.length) {
           return errorResponse(`endIndex ${endIndex} is beyond end of file (length ${codePoints.length})`);
         }
 
         const updated = codePoints.slice(0, startIndex).join('') + codePoints.slice(endIndex).join('');
-        const revisionId = await writeTextContent(ctx.getDrive(), a.documentId, mimeType, updated);
+        await writeTextContent(ctx.getDrive(), a.documentId, mimeType, updated);
 
         return {
-          content: [{ type: "text", text: `Successfully deleted ${endIndex - startIndex} characters from offset ${startIndex} to ${endIndex} in ${fileName}\n${textRevisionLine(revisionId)}` }],
+          content: [{ type: "text", text: `Successfully deleted ${endIndex - startIndex} characters from offset ${startIndex} to ${endIndex} in ${fileName}` }],
           isError: false
         };
       }
@@ -4249,17 +4182,6 @@ export async function handleTool(toolName: string, args: Record<string, unknown>
         return errorResponse(validation.error.issues[0].message);
       }
       const a = validation.data;
-
-      const target = await getEditTarget(ctx, a.documentId, 'findAndReplaceInDoc');
-      const mimeType = target.mimeType || '';
-      if (isTextMime(mimeType)) {
-        return findAndReplaceInTextFile(ctx, target, a);
-      }
-      if (mimeType !== GOOGLE_DOC_MIME_TYPE) {
-        return errorResponse(
-          `File "${target.name || 'unknown'}" has MIME type "${mimeType}". findAndReplaceInDoc only supports Google Docs (${GOOGLE_DOC_MIME_TYPE}) and text/* files.`
-        );
-      }
 
       const docs = ctx.google.docs({ version: 'v1', auth: ctx.authClient });
 

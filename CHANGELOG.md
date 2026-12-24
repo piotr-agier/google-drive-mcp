@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- **sheets:** the formatting tools (`formatGoogleSheetCells`, `formatGoogleSheetText`, `formatGoogleSheetNumbers`, `setGoogleSheetBorders`, `mergeGoogleSheetCells`, `addGoogleSheetConditionalFormat`, `addDataValidation`, `protectRange`, `addNamedRange`) no longer answer "Sheet not found" to valid A1 ranges. A range without a sheet name (`A1:B2`) now applies to the first visible sheet instead of a sheet called `Sheet1`, and quoted names containing an apostrophe (`'Bob''s data'!A1`) or an exclamation mark (`'Wow!'!A1`) are read correctly.
+
 ## [3.0.0](https://github.com/piotr-agier/google-drive-mcp/compare/v2.16.0...v3.0.0) (2026-12-21)
 
 ### Breaking Changes

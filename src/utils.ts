@@ -144,22 +144,6 @@ export function escapeDriveQuery(value: string): string {
 }
 
 /**
- * Parse a Sheets A1 range reference (e.g. "'My Sheet'!A1:B2") into its
- * sheet name and cell range components.
- *
- * - Strips surrounding single quotes from the sheet name
- * - Defaults to 'Sheet1' when no sheet prefix is present
- */
-export function parseA1Range(range: string): { sheetName: string; cellRange: string } {
-  if (range.includes('!')) {
-    const sheetName = range.split('!')[0].replace(/^'+|'+$/g, '');
-    const cellRange = range.split('!')[1];
-    return { sheetName, cellRange };
-  }
-  return { sheetName: 'Sheet1', cellRange: range };
-}
-
-/**
  * Convert column letters to a zero-based index (A=0, B=1, ... Z=25, AA=26).
  */
 export function colToIndex(col: string): number {

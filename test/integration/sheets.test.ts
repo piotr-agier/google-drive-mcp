@@ -196,6 +196,43 @@ describe('Sheets tools', () => {
     });
   });
 
+  // --- range parsing shared by the formatting tools ---
+  describe('formatting range sheet names', () => {
+    async function format(title: string, range: string) {
+      ctx.mocks.sheets.service.spreadsheets.get._setImpl(async () => ({
+        data: { sheets: [{ properties: { sheetId: 7, title } }] },
+      }));
+      const res = await callTool(ctx.client, 'formatGoogleSheetCells', {
+        spreadsheetId: 'sheet-1', range, horizontalAlignment: 'CENTER',
+      });
+      const update = ctx.mocks.sheets.tracker.getCalls('spreadsheets.batchUpdate').at(-1);
+      return { res, target: update?.args[0].requestBody.requests[0].repeatCell.range };
+    }
+    const a1b2 = { sheetId: 7, startColumnIndex: 0, startRowIndex: 0, endColumnIndex: 2, endRowIndex: 2 };
+
+    for (const [title, range] of [
+      ['Feuille 1', 'A1:B2'],
+      ["Bob's data", "'Bob''s data'!A1:B2"],
+      ["Bob's data", "'Bob's data'!A1:B2"],
+      ['Wow!', "'Wow!'!A1:B2"],
+    ]) {
+      it(`${range} formats tab "${title}"`, async () => {
+        const { res, target } = await format(title, range);
+        assert.equal(res.isError, false, res.content[0].text);
+        assert.deepEqual(target, a1b2);
+      });
+    }
+
+    for (const range of ['Data', "'Data'"]) {
+      it(`${range} names no cells, so nothing is formatted`, async () => {
+        const { res, target } = await format('Data', range);
+        assert.equal(res.isError, true);
+        assert.match(res.content[0].text!, /names no cells/);
+        assert.equal(target, undefined);
+      });
+    }
+  });
+
   // --- formatGoogleSheetText ---
   describe('formatGoogleSheetText', () => {
     it('happy path', async () => {

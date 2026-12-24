@@ -2,10 +2,10 @@ import { z } from 'zod';
 import type { sheets_v4 } from 'googleapis';
 import type { ToolDefinition, ToolResult, ToolContext } from '../types.js';
 import { errorResponse } from '../types.js';
-import { parseA1Range, convertA1ToGridRange, escapeDriveQuery, ALL_DRIVES_LIST_PARAMS, DRIVE_ORDER_BY_VALUES, type GridRange } from '../utils.js';
+import { convertA1ToGridRange, escapeDriveQuery, ALL_DRIVES_LIST_PARAMS, DRIVE_ORDER_BY_VALUES, type GridRange } from '../utils.js';
 import {
   CELL_FIELDS, DEFAULT_CELL_FIELDS, SHEET_METADATA, buildFieldMask, collectSheetMetadata,
-  extractRanges, matchRangesToGridData, type RangeMatch, type SheetLike,
+  extractRanges, matchRangesToGridData, splitRange, type RangeMatch, type SheetLike,
 } from './sheetCells.js';
 import {
   blockFromMatch, buildPreImage, checkWriteRanges, fingerprintOf, findHazards, guardRangesFor,
@@ -1002,12 +1002,21 @@ async function resolveGridRange(
     'sheets.spreadsheets.get(sheetLookup)',
     ctx.log
   );
-  const { sheetName, cellRange: a1Range } = parseA1Range(range);
-  const sheet = rangeData.data.sheets?.find(s => s.properties?.title === sheetName);
-  if (!sheet || sheet.properties?.sheetId === undefined || sheet.properties?.sheetId === null) {
-    return `Sheet "${sheetName}" not found`;
+  const { sheetTitle, cellRange } = splitRange(range);
+  // To Google a sheet name alone means the whole tab. These tools have not taken
+  // that form, and a format or merge must not spread that far by accident.
+  if (cellRange === null && !(sheetTitle !== null && range.trim().endsWith('!'))) {
+    return `Range "${range}" names no cells. Use a form like A1:B2 or Sheet1!A1:B2`;
   }
-  return convertA1ToGridRange(a1Range, sheet.properties.sheetId!);
+  // No sheet name means the first visible sheet, which is then the only one the
+  // ranged get above returns.
+  const sheet = sheetTitle === null
+    ? rangeData.data.sheets?.[0]
+    : rangeData.data.sheets?.find(s => s.properties?.title === sheetTitle);
+  if (!sheet || sheet.properties?.sheetId === undefined || sheet.properties?.sheetId === null) {
+    return sheetTitle === null ? `No sheet found for range "${range}"` : `Sheet "${sheetTitle}" not found`;
+  }
+  return convertA1ToGridRange(cellRange ?? '', sheet.properties.sheetId!);
 }
 
 /** Build a half-open [startIndex, endIndex) dimension range for a sheet. */

@@ -1581,28 +1581,8 @@ export async function handleTool(
 
       const sheets = ctx.google.sheets({ version: 'v4', auth: ctx.authClient });
 
-      // Parse the range to get sheet ID and grid range
-      const rangeData = await withRetry(
-        (signal) => sheets.spreadsheets.get({
-          spreadsheetId: a.spreadsheetId,
-          ranges: [a.range],
-          fields: 'sheets(properties(sheetId,title))'
-        }, { signal }),
-        ctx.runtimeConfig,
-        'sheets.spreadsheets.get(sheetLookup)',
-        ctx.log
-      );
-
-      const { sheetName, cellRange: a1Range } = parseA1Range(a.range);
-
-      const sheet = rangeData.data.sheets?.find(s => s.properties?.title === sheetName);
-
-      if (!sheet || sheet.properties?.sheetId === undefined || sheet.properties?.sheetId === null) {
-        return errorResponse(`Sheet "${sheetName}" not found`);
-      }
-
-      // Parse A1 notation to grid range
-      const gridRange = convertA1ToGridRange(a1Range, sheet.properties.sheetId!);
+      const gridRange = await resolveGridRange(ctx, sheets, a.spreadsheetId, a.range);
+      if (typeof gridRange === 'string') return errorResponse(gridRange);
 
       const requests: any[] = [{
         repeatCell: {
@@ -1656,24 +1636,8 @@ export async function handleTool(
       const sheets = ctx.google.sheets({ version: 'v4', auth: ctx.authClient });
 
       // Get sheet information
-      const rangeData = await withRetry(
-        (signal) => sheets.spreadsheets.get({
-          spreadsheetId: a.spreadsheetId,
-          ranges: [a.range],
-          fields: 'sheets(properties(sheetId,title))'
-        }, { signal }),
-        ctx.runtimeConfig,
-        'sheets.spreadsheets.get(sheetLookup)',
-        ctx.log
-      );
-
-      const { sheetName, cellRange: a1Range } = parseA1Range(a.range);
-      const sheet = rangeData.data.sheets?.find(s => s.properties?.title === sheetName);
-      if (!sheet || sheet.properties?.sheetId === undefined || sheet.properties?.sheetId === null) {
-        return errorResponse(`Sheet "${sheetName}" not found`);
-      }
-
-      const gridRange = convertA1ToGridRange(a1Range, sheet.properties.sheetId!);
+      const gridRange = await resolveGridRange(ctx, sheets, a.spreadsheetId, a.range);
+      if (typeof gridRange === 'string') return errorResponse(gridRange);
 
       const textFormat: any = {};
       const fields: string[] = [];
@@ -1746,24 +1710,8 @@ export async function handleTool(
 
       const sheets = ctx.google.sheets({ version: 'v4', auth: ctx.authClient });
 
-      const rangeData = await withRetry(
-        (signal) => sheets.spreadsheets.get({
-          spreadsheetId: a.spreadsheetId,
-          ranges: [a.range],
-          fields: 'sheets(properties(sheetId,title))'
-        }, { signal }),
-        ctx.runtimeConfig,
-        'sheets.spreadsheets.get(sheetLookup)',
-        ctx.log
-      );
-
-      const { sheetName, cellRange: a1Range } = parseA1Range(a.range);
-      const sheet = rangeData.data.sheets?.find(s => s.properties?.title === sheetName);
-      if (!sheet || sheet.properties?.sheetId === undefined || sheet.properties?.sheetId === null) {
-        return errorResponse(`Sheet "${sheetName}" not found`);
-      }
-
-      const gridRange = convertA1ToGridRange(a1Range, sheet.properties.sheetId!);
+      const gridRange = await resolveGridRange(ctx, sheets, a.spreadsheetId, a.range);
+      if (typeof gridRange === 'string') return errorResponse(gridRange);
 
       const numberFormat: any = {
         pattern: a.pattern
@@ -1807,24 +1755,8 @@ export async function handleTool(
 
       const sheets = ctx.google.sheets({ version: 'v4', auth: ctx.authClient });
 
-      const rangeData = await withRetry(
-        (signal) => sheets.spreadsheets.get({
-          spreadsheetId: a.spreadsheetId,
-          ranges: [a.range],
-          fields: 'sheets(properties(sheetId,title))'
-        }, { signal }),
-        ctx.runtimeConfig,
-        'sheets.spreadsheets.get(sheetLookup)',
-        ctx.log
-      );
-
-      const { sheetName, cellRange: a1Range } = parseA1Range(a.range);
-      const sheet = rangeData.data.sheets?.find(s => s.properties?.title === sheetName);
-      if (!sheet || sheet.properties?.sheetId === undefined || sheet.properties?.sheetId === null) {
-        return errorResponse(`Sheet "${sheetName}" not found`);
-      }
-
-      const gridRange = convertA1ToGridRange(a1Range, sheet.properties.sheetId!);
+      const gridRange = await resolveGridRange(ctx, sheets, a.spreadsheetId, a.range);
+      if (typeof gridRange === 'string') return errorResponse(gridRange);
 
       const border = {
         style: a.style,
@@ -1874,24 +1806,8 @@ export async function handleTool(
 
       const sheets = ctx.google.sheets({ version: 'v4', auth: ctx.authClient });
 
-      const rangeData = await withRetry(
-        (signal) => sheets.spreadsheets.get({
-          spreadsheetId: a.spreadsheetId,
-          ranges: [a.range],
-          fields: 'sheets(properties(sheetId,title))'
-        }, { signal }),
-        ctx.runtimeConfig,
-        'sheets.spreadsheets.get(sheetLookup)',
-        ctx.log
-      );
-
-      const { sheetName, cellRange: a1Range } = parseA1Range(a.range);
-      const sheet = rangeData.data.sheets?.find(s => s.properties?.title === sheetName);
-      if (!sheet || sheet.properties?.sheetId === undefined || sheet.properties?.sheetId === null) {
-        return errorResponse(`Sheet "${sheetName}" not found`);
-      }
-
-      const gridRange = convertA1ToGridRange(a1Range, sheet.properties.sheetId!);
+      const gridRange = await resolveGridRange(ctx, sheets, a.spreadsheetId, a.range);
+      if (typeof gridRange === 'string') return errorResponse(gridRange);
 
       const requests = [{
         mergeCells: {
@@ -1925,24 +1841,8 @@ export async function handleTool(
 
       const sheets = ctx.google.sheets({ version: 'v4', auth: ctx.authClient });
 
-      const rangeData = await withRetry(
-        (signal) => sheets.spreadsheets.get({
-          spreadsheetId: a.spreadsheetId,
-          ranges: [a.range],
-          fields: 'sheets(properties(sheetId,title))'
-        }, { signal }),
-        ctx.runtimeConfig,
-        'sheets.spreadsheets.get(sheetLookup)',
-        ctx.log
-      );
-
-      const { sheetName, cellRange: a1Range } = parseA1Range(a.range);
-      const sheet = rangeData.data.sheets?.find(s => s.properties?.title === sheetName);
-      if (!sheet || sheet.properties?.sheetId === undefined || sheet.properties?.sheetId === null) {
-        return errorResponse(`Sheet "${sheetName}" not found`);
-      }
-
-      const gridRange = convertA1ToGridRange(a1Range, sheet.properties.sheetId!);
+      const gridRange = await resolveGridRange(ctx, sheets, a.spreadsheetId, a.range);
+      if (typeof gridRange === 'string') return errorResponse(gridRange);
 
       // Build condition based on type
       const booleanCondition: any = {};

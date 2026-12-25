@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [3.1.0](https://github.com/piotr-agier/google-drive-mcp/compare/v3.0.0...v3.1.0) (2026-12-25)
+
 ### Added
 
 - **drive:** edit text files without counting characters ([#247](https://github.com/piotr-agier/google-drive-mcp/issues/247), [#270](https://github.com/piotr-agier/google-drive-mcp/pull/270))

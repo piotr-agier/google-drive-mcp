@@ -4,6 +4,20 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- **drive:** edit text files without counting characters ([#247](https://github.com/piotr-agier/google-drive-mcp/issues/247), [#270](https://github.com/piotr-agier/google-drive-mcp/pull/270))
+  - `findAndReplaceInDoc` also takes `text/*` files, with the same `matchCase`, `dryRun` and `expectedCount`. `findText` may span lines there, and a dry run lists the code point offsets of the matches. On a Google Doc the call now starts with a Drive metadata read, as `insertText` and `deleteRange` already did.
+  - `insertText` takes `atEnd: true` to append to a text file.
+  - `ifRevisionId` works on text files in `insertText`, `deleteRange`, `findAndReplaceInDoc` and, new there, `updateTextFile`. `readTextFile` and every write to a text file report the `revisionId` to pass. Drive documents no conditional upload, so this server makes the check just before uploading; unlike the Docs lock it is not atomic. See [`ifRevisionId`](docs/tools.md#ifrevisionid-text).
+  - `readTextFile` takes `offset`, and a truncated reply gives the next one.
+
+### Fixed
+
+- **drive:** `insertText` and `deleteRange` refuse a text file that is not valid UTF-8. They upload the whole file again, and until now every character that could not be decoded was replaced for good, however far from the edit it was ([#270](https://github.com/piotr-agier/google-drive-mcp/pull/270))
+- **drive:** `updateTextFile` with empty `content` empties the file. It reported success and left the old content in place ([#270](https://github.com/piotr-agier/google-drive-mcp/pull/270))
+- **docs:** `insertText` counts the inserted text of a text file in code points, the unit of its offsets, so an emoji counts as one character ([#270](https://github.com/piotr-agier/google-drive-mcp/pull/270))
+
 ## [3.0.0](https://github.com/piotr-agier/google-drive-mcp/compare/v2.16.0...v3.0.0) (2026-12-21)
 
 ### Breaking Changes

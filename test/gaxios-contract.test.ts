@@ -7,6 +7,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { GoogleAuth, OAuth2Client } from 'google-auth-library';
+import { google } from 'googleapis';
+
+import { multipartTextBody } from '../src/tools/text-content.js';
 
 // ---------------------------------------------------------------------------
 // Contract tests for the HTTP client underneath googleapis / google-auth-library.
@@ -134,6 +137,41 @@ test('a transport failure exposes a string code (top level and in the cause chai
       );
       assert.equal(err.status, undefined, 'a transport failure has no HTTP status');
       return true;
+    },
+  );
+});
+
+// ---------------------------------------------------------------------------
+// Uploads that send metadata and content together
+// ---------------------------------------------------------------------------
+test('a multipart upload takes a string or a stream, and multipartTextBody covers empty text', async () => {
+  const received: Array<{ url: string; body: string }> = [];
+  await withServer(
+    (req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => {
+        received.push({ url: req.url!, body: Buffer.concat(chunks).toString('utf-8') });
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end('{}');
+      });
+    },
+    async (base) => {
+      const drive = google.drive({ version: 'v3', auth: client(), rootUrl: `${base}/` });
+      const update = (body: any) => drive.files.update({
+        fileId: 'f', requestBody: {}, media: { mimeType: 'text/plain', body },
+      });
+
+      await update(multipartTextBody('héllo 😀'));
+      await update(multipartTextBody(''));
+      for (const { url } of received) assert.match(url, /^\/upload\/.*uploadType=multipart/);
+      assert.match(received[0].body, /content-type: text\/plain\r\n\r\nhéllo 😀\r\n--/i);
+      assert.match(received[1].body, /content-type: text\/plain\r\n\r\n\r\n--/i);
+
+      // Why multipartTextBody exists. If either changes upstream, it can go.
+      await assert.rejects(async () => update(Buffer.from('x')), /pipe is not a function/);
+      await update('');
+      assert.doesNotMatch(received[2].url, /upload/, 'an empty string body must still skip the media upload');
     },
   );
 });

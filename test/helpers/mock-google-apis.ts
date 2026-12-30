@@ -36,6 +36,11 @@ export class CallTracker {
 async function drainMediaBody(args: any[]) {
   for (const a of args) {
     const body = a?.media?.body;
+    // With metadata alongside, googleapis builds a multipart request, which
+    // takes a string or a stream and throws on a Buffer.
+    if (a?.requestBody && body && typeof body !== 'string' && typeof body.pipe !== 'function') {
+      throw new TypeError('part.body.pipe is not a function');
+    }
     if (body && typeof body.resume === 'function' && typeof body.on === 'function') {
       await new Promise<void>((resolve) => {
         body.on('end', resolve);

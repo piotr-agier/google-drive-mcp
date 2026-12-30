@@ -81,6 +81,15 @@ test('rangeSheetTitle handles quoting, embedded quotes and bare ranges', () => {
   assert.equal(rangeSheetTitle('A1:C10'), null);   // null means the document's first sheet
 });
 
+test('splitRange reads an apostrophe that was not doubled as part of the sheet name', () => {
+  assert.deepEqual(splitRange("'Bob's data'!A1:B2"), { sheetTitle: "Bob's data", cellRange: 'A1:B2' });
+  assert.deepEqual(splitRange("'Bob''s data'!A1:B2"), { sheetTitle: "Bob's data", cellRange: 'A1:B2' });
+});
+
+test('splitRange finds neither a sheet name nor cells in an unclosed quote', () => {
+  assert.deepEqual(splitRange("'Sheet1!A1"), { sheetTitle: null, cellRange: null });
+});
+
 test('splitRange treats an unquoted bare sheet name as a whole-sheet reference, not a range on the first sheet', () => {
   assert.deepEqual(splitRange('Probe!$A$1:$C$5'), { sheetTitle: 'Probe', cellRange: '$A$1:$C$5' });
   assert.deepEqual(splitRange('Probe!a1:b2'), { sheetTitle: 'Probe', cellRange: 'a1:b2' });
@@ -389,10 +398,10 @@ test('merges are reported at full extent even when they leave the requested rang
   assert.deepEqual(meta.Alpha.merges, ['B4:D4']);
 });
 
-// Regression coverage for the crash utils.parseA1Range/convertA1ToGridRange
-// used to hit here on inputs Google itself accepts without complaint:
-// $-absolute refs, lowercase refs, and a bare (whole-sheet) reference. Each
-// must now resolve to the SAME merge, not throw and not silently miss it.
+// Regression coverage for the crash convertA1ToGridRange used to hit here on
+// inputs Google itself accepts without complaint: $-absolute refs, lowercase
+// refs, and a bare (whole-sheet) reference. Each must now resolve to the SAME
+// merge, not throw and not silently miss it.
 test('collectSheetMetadata does not crash on a $-absolute range and still finds its merge', () => {
   const sheet = sheetWith({ merges: [{ sheetId: 1, startRowIndex: 3, endRowIndex: 4, startColumnIndex: 1, endColumnIndex: 4 }] }); // B4:D4
   const matchObj = { range: 'Alpha!$A$1:$C$5', sheetId: 1, sheetTitle: 'Alpha', sheet, grid: { startRow: 0, startColumn: 0 } };

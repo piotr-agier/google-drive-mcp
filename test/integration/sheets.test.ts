@@ -215,6 +215,7 @@ describe('Sheets tools', () => {
       ["Bob's data", "'Bob''s data'!A1:B2"],
       ["Bob's data", "'Bob's data'!A1:B2"],
       ['Wow!', "'Wow!'!A1:B2"],
+      ['Data', 'data!A1:B2'],
     ]) {
       it(`${range} formats tab "${title}"`, async () => {
         const { res, target } = await format(title, range);
@@ -223,14 +224,23 @@ describe('Sheets tools', () => {
       });
     }
 
-    for (const range of ['Data', "'Data'"]) {
+    for (const range of ['Data', "'Data'", 'Data!', "'Data'!"]) {
       it(`${range} names no cells, so nothing is formatted`, async () => {
         const { res, target } = await format('Data', range);
         assert.equal(res.isError, true);
         assert.match(res.content[0].text!, /names no cells/);
         assert.equal(target, undefined);
+        assert.equal(ctx.mocks.sheets.tracker.getCalls('spreadsheets.get').length, 0);
       });
     }
+
+    it('an unclosed quote is reported as such, before Google is asked', async () => {
+      const { res, target } = await format('Sheet1', "'Sheet1!A1");
+      assert.equal(res.isError, true);
+      assert.match(res.content[0].text!, /unclosed quote/);
+      assert.equal(target, undefined);
+      assert.equal(ctx.mocks.sheets.tracker.getCalls('spreadsheets.get').length, 0);
+    });
   });
 
   // --- formatGoogleSheetText ---

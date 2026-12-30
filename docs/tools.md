@@ -510,7 +510,7 @@ per-account limits above do not apply to these ids.
 
 - **addDataValidation** - Add data validation rules to a range
   - `spreadsheetId`: Spreadsheet ID
-  - `range`: A1 range (e.g., `Sheet1!A1:A10`)
+  - `range`: A1 range (e.g., `Sheet1!A1:A10`). Without a sheet name, applies to the first visible sheet; use `'Sheet name'!A1:C10` for another sheet
   - `conditionType`: `ONE_OF_LIST`, `ONE_OF_RANGE`, `NUMBER_GREATER`, `NUMBER_LESS`, or `TEXT_CONTAINS`
   - `values`: Condition values (e.g. list items, threshold). For `ONE_OF_RANGE`: exactly one value, the source range in A1 notation (e.g. `Reference!A2:A50`); a leading `=` is added automatically if omitted
   - `strict`: Reject invalid values (optional, default: `true`)
@@ -518,14 +518,14 @@ per-account limits above do not apply to these ids.
 
 - **protectRange** - Protect a range in a spreadsheet
   - `spreadsheetId`: Spreadsheet ID
-  - `range`: A1 range
+  - `range`: A1 range. Without a sheet name, applies to the first visible sheet; use `'Sheet name'!A1:C10` for another sheet
   - `description`: Protection description (optional)
   - `warningOnly`: Warn instead of enforce (optional, default: `false`)
 
 - **addNamedRange** - Create a named range
   - `spreadsheetId`: Spreadsheet ID
   - `name`: Named range name
-  - `range`: A1 range
+  - `range`: A1 range. Without a sheet name, applies to the first visible sheet; use `'Sheet name'!A1:C10` for another sheet
 
 - **listGoogleSheets** - List Google Spreadsheets with optional filtering
   - `query`: Search query to filter by name or content (optional)
@@ -592,7 +592,7 @@ per-account limits above do not apply to these ids.
 #### Formatting
 - **formatGoogleSheetCells** - Format cell properties
   - `spreadsheetId`: Spreadsheet ID
-  - `range`: Range to format (e.g., 'A1:C10')
+  - `range`: Range to format (e.g., 'A1:C10'). Without a sheet name, applies to the first visible sheet; use `'Sheet name'!A1:C10` for another sheet
   - `backgroundColor`: Cell background color (RGB 0-1) (optional)
   - `horizontalAlignment`: LEFT, CENTER, or RIGHT (optional)
   - `verticalAlignment`: TOP, MIDDLE, or BOTTOM (optional)
@@ -600,7 +600,7 @@ per-account limits above do not apply to these ids.
 
 - **formatGoogleSheetText** - Apply text formatting to cells
   - `spreadsheetId`: Spreadsheet ID
-  - `range`: Range to format (e.g., 'A1:C10')
+  - `range`: Range to format (e.g., 'A1:C10'). Without a sheet name, applies to the first visible sheet; use `'Sheet name'!A1:C10` for another sheet
   - `bold`, `italic`, `strikethrough`, `underline`: Text styling (optional)
   - `fontSize`: Font size in points (optional)
   - `fontFamily`: Font name (optional)
@@ -608,13 +608,13 @@ per-account limits above do not apply to these ids.
 
 - **formatGoogleSheetNumbers** - Apply number/date formatting
   - `spreadsheetId`: Spreadsheet ID
-  - `range`: Range to format (e.g., 'A1:C10')
+  - `range`: Range to format (e.g., 'A1:C10'). Without a sheet name, applies to the first visible sheet; use `'Sheet name'!A1:C10` for another sheet
   - `pattern`: Format pattern (e.g., '#,##0.00', 'yyyy-mm-dd', '$#,##0.00', '0.00%')
   - `type`: NUMBER, CURRENCY, PERCENT, DATE, TIME, DATE_TIME, or SCIENTIFIC (optional)
 
 - **setGoogleSheetBorders** - Configure cell borders
   - `spreadsheetId`: Spreadsheet ID
-  - `range`: Range to format (e.g., 'A1:C10')
+  - `range`: Range to format (e.g., 'A1:C10'). Without a sheet name, applies to the first visible sheet; use `'Sheet name'!A1:C10` for another sheet
   - `style`: SOLID, DASHED, DOTTED, or DOUBLE
   - `width`: Border thickness 1-3 (optional)
   - `color`: Border color (RGB 0-1) (optional)
@@ -623,12 +623,12 @@ per-account limits above do not apply to these ids.
 
 - **mergeGoogleSheetCells** - Merge cells in a range
   - `spreadsheetId`: Spreadsheet ID
-  - `range`: Range to merge (e.g., 'A1:C3')
+  - `range`: Range to merge (e.g., 'A1:C3'). Without a sheet name, applies to the first visible sheet; use `'Sheet name'!A1:C10` for another sheet
   - `mergeType`: MERGE_ALL, MERGE_COLUMNS, or MERGE_ROWS
 
 - **addGoogleSheetConditionalFormat** - Add conditional formatting rules
   - `spreadsheetId`: Spreadsheet ID
-  - `range`: Range to apply formatting (e.g., 'A1:C10')
+  - `range`: Range to apply formatting (e.g., 'A1:C10'). Without a sheet name, applies to the first visible sheet; use `'Sheet name'!A1:C10` for another sheet
   - `condition`: Condition configuration
     - `type`: NUMBER_GREATER, NUMBER_LESS, TEXT_CONTAINS, TEXT_STARTS_WITH, TEXT_ENDS_WITH, or CUSTOM_FORMULA
     - `value`: Value to compare or formula

@@ -108,7 +108,7 @@ export interface ParsedRange {
 
 /** Splits a range into its sheet-qualifier and bare A1 part. A null sheetTitle
  *  means the document's first sheet, and a null cellRange a whole-sheet
- *  reference. */
+ *  reference. Both are null when a quote is never closed. */
 export function splitRange(range: string): ParsedRange {
   const trimmed = range.trim();
   if (trimmed.startsWith("'")) {
@@ -363,7 +363,7 @@ export function collectSheetMetadata(
   const out: Record<string, Record<string, unknown>> = {};
 
   // The requested windows, per sheet - needed only to filter merges.
-  // convertA1ToGridRange (via utils.parseA1Range) does not understand
+  // convertA1ToGridRange does not understand
   // $-absolute references or lowercase letters, and does not recognise a
   // whole-sheet reference at all, yet Google accepts all three without
   // complaint. So they are normalized here ($ stripped, letters upper-cased),

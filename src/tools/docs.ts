@@ -2754,7 +2754,7 @@ export const toolDefinitions: ToolDefinition[] = [
         findText: { type: "string", description: "Text to find" },
         replaceText: { type: "string", description: "Replacement text" },
         matchCase: { type: "boolean", description: "Case-sensitive match (default: false)" },
-        anyLineEnding: { type: "boolean", description: "Text files only. A line break in findText, written as \\n or \\r\\n, matches both kinds, and line breaks in replaceText are written the way the file has them (default: false). Use it for a file with Windows (CRLF) line endings when you cannot send \\r." },
+        anyLineEnding: { type: "boolean", description: "Text files only. A line break in findText, written as \\n or \\r\\n, matches both kinds, and line breaks in replaceText are written like the first one in the match, or in the file when the match has none (default: false). Use it for a file with Windows (CRLF) line endings when you cannot send \\r." },
         dryRun: { type: "boolean", description: "Only count matches, do not modify the document (default: false). Respects tabId scoping." },
         tabId: { type: "string", description: "Optional. Tab ID to scope replacements to (from listDocumentTabs). If omitted, replaces across all tabs. Not supported on text files." },
         expectedCount: { type: "number", description: "Optional safety guard: the exact number of occurrences you expect to replace. Counted before writing; on a mismatch the call aborts without modifying the document (catches substring collisions and stale assumptions). On a Google Doc it costs one extra document read per call, and a zero-match result costs one more to diagnose the likeliest cause." },

@@ -168,6 +168,7 @@ describe('text-file edits', () => {
         ['one match can span both kinds', 'a\r\nb\nc', 'a\nb\nc', 'x\ny', 'x\r\ny'],
         ['a match without a break follows the file', 'a\r\nb', 'b', 'x\ny', 'a\r\nx\r\ny'],
         ['a file without breaks takes replaceText as given', 'ab', 'b', 'x\r\ny\nz', 'ax\r\ny\nz'],
+        ['a lone \\r in findText never matches half of a CRLF', 'a\r\nb\rc', '\r', '-', 'a\r\nb-c'],
         ['the rest of both texts stays literal', 'a.b\r\n(c)* a-b\r\n(c)*', 'a.b\n(c)*', "$&\n$'", "$&\r\n$' a-b\r\n(c)*"],
       ];
       for (const [title, file, findText, replaceText, expected] of cases) {
@@ -190,6 +191,20 @@ describe('text-file edits', () => {
         assert.equal(uploads(), 0);
         await replace({ ...args, expectedCount: 2 });
         assert.equal(bytes.toString(), '😀\r\nx\nx');
+      });
+
+      // A pattern with \r?\n in it is refused by V8 at this size, and takes
+      // seconds at a tenth of it.
+      it('handles a findText of thousands of lines, as does the hint', async () => {
+        const long = Array.from({ length: 20_000 }, (_, i) => `line ${i}`).join('\n');
+        setFile(`a\r\n${long.replace(/\n/g, '\r\n')}\r\nb`);
+        const args = { findText: long, replaceText: 'x\ny', matchCase: true };
+        const exact = await replace(args);
+        assert.equal(exact.isError, false);
+        assert.match(exact.text, /has Windows \(CRLF\) line endings there.*anyLineEnding: true/);
+        assert.equal(uploads(), 0);
+        assert.equal((await replace({ ...args, anyLineEnding: true })).isError, false);
+        assert.equal(bytes.toString(), 'a\r\nx\r\ny\r\nb');
       });
 
       it('is off by default: breaks match and are written exactly as given', async () => {

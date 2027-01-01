@@ -288,7 +288,7 @@ test('padToDeclaredRange falls back to the observed extent for a bare whole-shee
 });
 
 // ---------------------------------------------------------------------------
-// convertA1ToGridRange FABRICATES a missing end row (defaulting it
+// convertA1ToGridRange used to fabricate a missing end row (defaulting it
 // to startRow+1, as though a lone anchor were a 1-cell range), so "A1:C" and
 // "A5:A" were previously treated as bounded 1-row rectangles instead of
 // open-ended ranges. That silently discarded every row past the first out of
@@ -326,12 +326,12 @@ test('padToDeclaredRange still falls back to the observed extent for "A:C" and "
 });
 
 // ---------------------------------------------------------------------------
-// convertA1ToGridRange's regex is uppercase-only and does not strip '$', so
+// convertA1ToGridRange was uppercase-only and did not strip '$', so
 // a lowercase or absolute-reference spelling of a perfectly bounded range
 // threw and fell back to the (trimming-dependent) observed extent - exactly
 // the geometry padding was added to eliminate.
 // declaredRectangle now normalizes ($ stripped, upper-cased) before parsing,
-// matching collectSheetMetadata's existing precedent.
+// as convertA1ToGridRange does too.
 // ---------------------------------------------------------------------------
 
 test('padToDeclaredRange recognizes a lowercase declared range as the same bounded rectangle as its uppercase spelling', () => {

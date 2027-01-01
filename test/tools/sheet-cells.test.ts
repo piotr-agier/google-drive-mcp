@@ -414,6 +414,16 @@ test('collectSheetMetadata does not crash on a lowercase range and still finds i
   assert.deepEqual(collectSheetMetadata([matchObj], ['merges']).Alpha.merges, ['B4:D4']);
 });
 
+test('collectSheetMetadata finds the merges anywhere below the start of an open-ended range', () => {
+  const sheet = sheetWith({ merges: [
+    { sheetId: 1, startRowIndex: 900, endRowIndex: 901, startColumnIndex: 0, endColumnIndex: 2 },  // A901:B901, inside A2:C
+    { sheetId: 1, startRowIndex: 0, endRowIndex: 1, startColumnIndex: 0, endColumnIndex: 2 },      // A1:B1, above it
+    { sheetId: 1, startRowIndex: 900, endRowIndex: 901, startColumnIndex: 5, endColumnIndex: 7 },  // F901:G901, right of it
+  ] });
+  const matchObj = { range: 'Alpha!A2:C', sheetId: 1, sheetTitle: 'Alpha', sheet, grid: { startRow: 1, startColumn: 0 } };
+  assert.deepEqual(collectSheetMetadata([matchObj], ['merges']).Alpha.merges, ['A901:B901']);
+});
+
 test('collectSheetMetadata treats a bare whole-sheet range as an unbounded window, finding a merge far outside any plausible narrow guess', () => {
   // The merge sits at row 901 - nowhere near a small window a half-fix might
   // produce - so this only passes if the window is genuinely unbounded.

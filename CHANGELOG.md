@@ -7,6 +7,9 @@ All notable changes to this project will be documented in this file.
 ### Fixed
 
 - **sheets:** the formatting tools (`formatGoogleSheetCells`, `formatGoogleSheetText`, `formatGoogleSheetNumbers`, `setGoogleSheetBorders`, `mergeGoogleSheetCells`, `addGoogleSheetConditionalFormat`, `addDataValidation`, `protectRange`, `addNamedRange`) no longer answer "Sheet not found" to valid A1 ranges. A range without a sheet name (`A1:B2`) now applies to the first visible sheet instead of a sheet called `Sheet1`, and quoted names containing an apostrophe (`'Bob''s data'!A1`) or an exclamation mark (`'Wow!'!A1`) are read correctly. Sheet names match regardless of case, as in Google Sheets. A range that names a sheet but no cells (`Data!`) is refused; it used to apply to the whole sheet ([#271](https://github.com/piotr-agier/google-drive-mcp/pull/271))
+- **sheets:** the same formatting tools apply an open-ended range in full. `A2:C` covered only row 2 and `A8:9` only column A, without an error, so `protectRange` on `A2:C` left every row below the second unprotected. Both now run to the edge of the sheet. Check the ranges you protected, validated, named or formatted this way, because the existing ones keep the old extent. `mergeGoogleSheetCells` on such a range now merges all of it, and a merge keeps only the top-left value ([#273](https://github.com/piotr-agier/google-drive-mcp/pull/273))
+- **sheets:** the same formatting tools accept lowercase and absolute ranges (`a1:b2`, `$A$1:$B$2`), which failed with "Invalid A1 notation" ([#273](https://github.com/piotr-agier/google-drive-mcp/pull/273))
+- **sheets:** `getGoogleSheetCells` lists every merged cell in an open-ended range when `merges` is requested. For `A2:C` it left out the merges below row 2 ([#273](https://github.com/piotr-agier/google-drive-mcp/pull/273))
 
 ## [3.1.0](https://github.com/piotr-agier/google-drive-mcp/compare/v3.0.0...v3.1.0) (2026-12-25)
 

@@ -362,14 +362,10 @@ export function collectSheetMetadata(
   if (requested.length === 0) return {};
   const out: Record<string, Record<string, unknown>> = {};
 
-  // The requested windows, per sheet - needed only to filter merges.
-  // convertA1ToGridRange does not understand
-  // $-absolute references or lowercase letters, and does not recognise a
-  // whole-sheet reference at all, yet Google accepts all three without
-  // complaint. So they are normalized here ($ stripped, letters upper-cased),
-  // and anything still unparseable after that (a bare whole-sheet reference
-  // included) is treated as an UNBOUNDED window: an empty Span constrains
-  // nothing, so overlaps() considers it to intersect every merge on the sheet.
+  // The requested windows, per sheet - needed only to filter merges. A bare
+  // whole-sheet reference, and anything convertA1ToGridRange cannot parse, is
+  // treated as an UNBOUNDED window: an empty Span constrains nothing, so
+  // overlaps() considers it to intersect every merge on the sheet.
   // Neither throwing (a failed request) nor silently narrowing the window
   // (hidden merged cells) is acceptable - a window covering the whole sheet is
   // the only correct answer for "the whole sheet" and a safe fallback for
@@ -381,9 +377,8 @@ export function collectSheetMetadata(
     if (cellRange === null) {
       span = {};
     } else {
-      const normalized = cellRange.replace(/\$/g, '').toUpperCase();
       try {
-        span = convertA1ToGridRange(normalized, match.sheetId) as Span;
+        span = convertA1ToGridRange(cellRange, match.sheetId) as Span;
       } catch {
         span = {};
       }

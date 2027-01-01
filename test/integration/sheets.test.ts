@@ -216,6 +216,8 @@ describe('Sheets tools', () => {
       ["Bob's data", "'Bob's data'!A1:B2"],
       ['Wow!', "'Wow!'!A1:B2"],
       ['Data', 'data!A1:B2'],
+      ['Data', 'Data!a1:b2'],
+      ['Data', '$A$1:$B$2'],
     ]) {
       it(`${range} formats tab "${title}"`, async () => {
         const { res, target } = await format(title, range);
@@ -233,6 +235,34 @@ describe('Sheets tools', () => {
         assert.equal(ctx.mocks.sheets.tracker.getCalls('spreadsheets.get').length, 0);
       });
     }
+
+    it('an open-ended range reaches the edge of the sheet', async () => {
+      const rows = await format('Data', 'Data!A2:C');
+      assert.deepEqual(rows.target, { sheetId: 7, startColumnIndex: 0, startRowIndex: 1, endColumnIndex: 3 });
+      const columns = await format('Data', 'A8:9');
+      assert.deepEqual(columns.target, { sheetId: 7, startColumnIndex: 0, startRowIndex: 7, endRowIndex: 9 });
+    });
+
+    for (const range of ['Data!A1:', 'Data!:']) {
+      it(`${range} is refused, not read as open-ended`, async () => {
+        const { res, target } = await format('Data', range);
+        assert.equal(res.isError, true);
+        assert.match(res.content[0].text!, /Invalid A1 notation/);
+        assert.equal(target, undefined);
+      });
+    }
+
+    it('protectRange protects every row below the start of an open-ended range', async () => {
+      ctx.mocks.sheets.service.spreadsheets.get._setImpl(async () => ({
+        data: { sheets: [{ properties: { sheetId: 7, title: 'Data' } }] },
+      }));
+      const res = await callTool(ctx.client, 'protectRange', { spreadsheetId: 'sheet-1', range: 'Data!A2:C' });
+      assert.equal(res.isError, false, res.content[0].text);
+      const update = ctx.mocks.sheets.tracker.getCalls('spreadsheets.batchUpdate').at(-1);
+      assert.deepEqual(update?.args[0].requestBody.requests[0].addProtectedRange.protectedRange.range, {
+        sheetId: 7, startColumnIndex: 0, startRowIndex: 1, endColumnIndex: 3,
+      });
+    });
 
     it('an unclosed quote is reported as such, before Google is asked', async () => {
       const { res, target } = await format('Sheet1', "'Sheet1!A1");

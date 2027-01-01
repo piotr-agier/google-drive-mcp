@@ -2,10 +2,10 @@ import { z } from 'zod';
 import type { sheets_v4 } from 'googleapis';
 import type { ToolDefinition, ToolResult, ToolContext } from '../types.js';
 import { errorResponse } from '../types.js';
-import { parseA1Range, convertA1ToGridRange, escapeDriveQuery, ALL_DRIVES_LIST_PARAMS, DRIVE_ORDER_BY_VALUES, type GridRange } from '../utils.js';
+import { convertA1ToGridRange, escapeDriveQuery, ALL_DRIVES_LIST_PARAMS, DRIVE_ORDER_BY_VALUES, type GridRange } from '../utils.js';
 import {
   CELL_FIELDS, DEFAULT_CELL_FIELDS, SHEET_METADATA, buildFieldMask, collectSheetMetadata,
-  extractRanges, matchRangesToGridData, type RangeMatch, type SheetLike,
+  extractRanges, matchRangesToGridData, splitRange, type RangeMatch, type SheetLike,
 } from './sheetCells.js';
 import {
   blockFromMatch, buildPreImage, checkWriteRanges, fingerprintOf, findHazards, guardRangesFor,
@@ -483,7 +483,7 @@ export const toolDefinitions: ToolDefinition[] = [
       type: "object",
       properties: {
         spreadsheetId: { type: "string", description: "Spreadsheet ID" },
-        range: { type: "string", description: "Range to format (e.g., 'A1:C10')" },
+        range: { type: "string", description: "Range to format (e.g., 'A1:C10'). Without a sheet name, applies to the first visible sheet. Use 'Sheet name'!A1:C10 for another sheet." },
         backgroundColor: {
           type: "object",
           description: "Background color (RGB values 0-1)",
@@ -519,7 +519,7 @@ export const toolDefinitions: ToolDefinition[] = [
       type: "object",
       properties: {
         spreadsheetId: { type: "string", description: "Spreadsheet ID" },
-        range: { type: "string", description: "Range to format (e.g., 'A1:C10')" },
+        range: { type: "string", description: "Range to format (e.g., 'A1:C10'). Without a sheet name, applies to the first visible sheet. Use 'Sheet name'!A1:C10 for another sheet." },
         bold: { type: "boolean", description: "Make text bold" },
         italic: { type: "boolean", description: "Make text italic" },
         strikethrough: { type: "boolean", description: "Strikethrough text" },
@@ -546,7 +546,7 @@ export const toolDefinitions: ToolDefinition[] = [
       type: "object",
       properties: {
         spreadsheetId: { type: "string", description: "Spreadsheet ID" },
-        range: { type: "string", description: "Range to format (e.g., 'A1:C10')" },
+        range: { type: "string", description: "Range to format (e.g., 'A1:C10'). Without a sheet name, applies to the first visible sheet. Use 'Sheet name'!A1:C10 for another sheet." },
         pattern: {
           type: "string",
           description: "Number format pattern (e.g., '#,##0.00', 'yyyy-mm-dd', '$#,##0.00', '0.00%')"
@@ -567,7 +567,7 @@ export const toolDefinitions: ToolDefinition[] = [
       type: "object",
       properties: {
         spreadsheetId: { type: "string", description: "Spreadsheet ID" },
-        range: { type: "string", description: "Range to format (e.g., 'A1:C10')" },
+        range: { type: "string", description: "Range to format (e.g., 'A1:C10'). Without a sheet name, applies to the first visible sheet. Use 'Sheet name'!A1:C10 for another sheet." },
         style: {
           type: "string",
           description: "Border style",
@@ -600,7 +600,7 @@ export const toolDefinitions: ToolDefinition[] = [
       type: "object",
       properties: {
         spreadsheetId: { type: "string", description: "Spreadsheet ID" },
-        range: { type: "string", description: "Range to merge (e.g., 'A1:C3')" },
+        range: { type: "string", description: "Range to merge (e.g., 'A1:C3'). Without a sheet name, applies to the first visible sheet. Use 'Sheet name'!A1:C10 for another sheet." },
         mergeType: {
           type: "string",
           description: "Merge type",
@@ -617,7 +617,7 @@ export const toolDefinitions: ToolDefinition[] = [
       type: "object",
       properties: {
         spreadsheetId: { type: "string", description: "Spreadsheet ID" },
-        range: { type: "string", description: "Range to apply formatting (e.g., 'A1:C10')" },
+        range: { type: "string", description: "Range to apply formatting (e.g., 'A1:C10'). Without a sheet name, applies to the first visible sheet. Use 'Sheet name'!A1:C10 for another sheet." },
         condition: {
           type: "object",
           description: "Condition configuration",
@@ -768,7 +768,7 @@ export const toolDefinitions: ToolDefinition[] = [
       type: "object",
       properties: {
         spreadsheetId: { type: "string", description: "Spreadsheet ID" },
-        range: { type: "string", description: "A1 range" },
+        range: { type: "string", description: "A1 range. Without a sheet name, applies to the first visible sheet. Use 'Sheet name'!A1:C10 for another sheet." },
         conditionType: { type: "string", enum: ["ONE_OF_LIST", "ONE_OF_RANGE", "NUMBER_GREATER", "NUMBER_LESS", "TEXT_CONTAINS"], description: "Validation condition type. ONE_OF_RANGE creates a dropdown sourced from a cell range in the same spreadsheet, so the list can be maintained in one place (or imported from a master sheet via IMPORTRANGE)." },
         values: { type: "array", items: { type: "string" }, description: "Condition values (e.g. list items, threshold). For ONE_OF_RANGE: exactly one value, the source range in A1 notation (e.g. 'Reference!A2:A50'); a leading '=' is added automatically if omitted." },
         strict: { type: "boolean", description: "Reject invalid values" },
@@ -784,7 +784,7 @@ export const toolDefinitions: ToolDefinition[] = [
       type: "object",
       properties: {
         spreadsheetId: { type: "string", description: "Spreadsheet ID" },
-        range: { type: "string", description: "A1 range" },
+        range: { type: "string", description: "A1 range. Without a sheet name, applies to the first visible sheet. Use 'Sheet name'!A1:C10 for another sheet." },
         description: { type: "string", description: "Protection description" },
         warningOnly: { type: "boolean", description: "Warn instead of enforce" }
       },
@@ -799,7 +799,7 @@ export const toolDefinitions: ToolDefinition[] = [
       properties: {
         spreadsheetId: { type: "string", description: "Spreadsheet ID" },
         name: { type: "string", description: "Named range name" },
-        range: { type: "string", description: "A1 range" }
+        range: { type: "string", description: "A1 range. Without a sheet name, applies to the first visible sheet. Use 'Sheet name'!A1:C10 for another sheet." }
       },
       required: ["spreadsheetId", "name", "range"]
     }
@@ -992,6 +992,18 @@ async function resolveGridRange(
   spreadsheetId: string,
   range: string
 ): Promise<GridRange | string> {
+  // Checked before the lookup, because Google rejects some of these ranges with
+  // an error of its own that does not say what to change.
+  const { sheetTitle, cellRange } = splitRange(range);
+  if (cellRange === null) {
+    // Neither a sheet name nor cells: the quote around the name is never closed.
+    if (sheetTitle === null) {
+      return `Range "${range}" has an unclosed quote around the sheet name. Use a form like 'Sheet name'!A1:B2`;
+    }
+    // To Google a sheet name alone means the whole tab. These tools have not taken
+    // that form, and a format or merge must not spread that far by accident.
+    return `Range "${range}" names no cells. Use a form like A1:B2 or Sheet1!A1:B2`;
+  }
   const rangeData = await withRetry(
     (signal) => sheetsService.spreadsheets.get({
       spreadsheetId,
@@ -1002,12 +1014,15 @@ async function resolveGridRange(
     'sheets.spreadsheets.get(sheetLookup)',
     ctx.log
   );
-  const { sheetName, cellRange: a1Range } = parseA1Range(range);
-  const sheet = rangeData.data.sheets?.find(s => s.properties?.title === sheetName);
+  // No sheet name means the first visible sheet, which is then the only one the
+  // ranged get above returns. Google matches sheet names case-insensitively.
+  const sheet = sheetTitle === null
+    ? rangeData.data.sheets?.[0]
+    : rangeData.data.sheets?.find(s => s.properties?.title?.toLowerCase() === sheetTitle.toLowerCase());
   if (!sheet || sheet.properties?.sheetId === undefined || sheet.properties?.sheetId === null) {
-    return `Sheet "${sheetName}" not found`;
+    return sheetTitle === null ? `No sheet found for range "${range}"` : `Sheet "${sheetTitle}" not found`;
   }
-  return convertA1ToGridRange(a1Range, sheet.properties.sheetId!);
+  return convertA1ToGridRange(cellRange, sheet.properties.sheetId!);
 }
 
 /** Build a half-open [startIndex, endIndex) dimension range for a sheet. */
@@ -1581,28 +1596,8 @@ export async function handleTool(
 
       const sheets = ctx.google.sheets({ version: 'v4', auth: ctx.authClient });
 
-      // Parse the range to get sheet ID and grid range
-      const rangeData = await withRetry(
-        (signal) => sheets.spreadsheets.get({
-          spreadsheetId: a.spreadsheetId,
-          ranges: [a.range],
-          fields: 'sheets(properties(sheetId,title))'
-        }, { signal }),
-        ctx.runtimeConfig,
-        'sheets.spreadsheets.get(sheetLookup)',
-        ctx.log
-      );
-
-      const { sheetName, cellRange: a1Range } = parseA1Range(a.range);
-
-      const sheet = rangeData.data.sheets?.find(s => s.properties?.title === sheetName);
-
-      if (!sheet || sheet.properties?.sheetId === undefined || sheet.properties?.sheetId === null) {
-        return errorResponse(`Sheet "${sheetName}" not found`);
-      }
-
-      // Parse A1 notation to grid range
-      const gridRange = convertA1ToGridRange(a1Range, sheet.properties.sheetId!);
+      const gridRange = await resolveGridRange(ctx, sheets, a.spreadsheetId, a.range);
+      if (typeof gridRange === 'string') return errorResponse(gridRange);
 
       const requests: any[] = [{
         repeatCell: {
@@ -1656,24 +1651,8 @@ export async function handleTool(
       const sheets = ctx.google.sheets({ version: 'v4', auth: ctx.authClient });
 
       // Get sheet information
-      const rangeData = await withRetry(
-        (signal) => sheets.spreadsheets.get({
-          spreadsheetId: a.spreadsheetId,
-          ranges: [a.range],
-          fields: 'sheets(properties(sheetId,title))'
-        }, { signal }),
-        ctx.runtimeConfig,
-        'sheets.spreadsheets.get(sheetLookup)',
-        ctx.log
-      );
-
-      const { sheetName, cellRange: a1Range } = parseA1Range(a.range);
-      const sheet = rangeData.data.sheets?.find(s => s.properties?.title === sheetName);
-      if (!sheet || sheet.properties?.sheetId === undefined || sheet.properties?.sheetId === null) {
-        return errorResponse(`Sheet "${sheetName}" not found`);
-      }
-
-      const gridRange = convertA1ToGridRange(a1Range, sheet.properties.sheetId!);
+      const gridRange = await resolveGridRange(ctx, sheets, a.spreadsheetId, a.range);
+      if (typeof gridRange === 'string') return errorResponse(gridRange);
 
       const textFormat: any = {};
       const fields: string[] = [];
@@ -1746,24 +1725,8 @@ export async function handleTool(
 
       const sheets = ctx.google.sheets({ version: 'v4', auth: ctx.authClient });
 
-      const rangeData = await withRetry(
-        (signal) => sheets.spreadsheets.get({
-          spreadsheetId: a.spreadsheetId,
-          ranges: [a.range],
-          fields: 'sheets(properties(sheetId,title))'
-        }, { signal }),
-        ctx.runtimeConfig,
-        'sheets.spreadsheets.get(sheetLookup)',
-        ctx.log
-      );
-
-      const { sheetName, cellRange: a1Range } = parseA1Range(a.range);
-      const sheet = rangeData.data.sheets?.find(s => s.properties?.title === sheetName);
-      if (!sheet || sheet.properties?.sheetId === undefined || sheet.properties?.sheetId === null) {
-        return errorResponse(`Sheet "${sheetName}" not found`);
-      }
-
-      const gridRange = convertA1ToGridRange(a1Range, sheet.properties.sheetId!);
+      const gridRange = await resolveGridRange(ctx, sheets, a.spreadsheetId, a.range);
+      if (typeof gridRange === 'string') return errorResponse(gridRange);
 
       const numberFormat: any = {
         pattern: a.pattern
@@ -1807,24 +1770,8 @@ export async function handleTool(
 
       const sheets = ctx.google.sheets({ version: 'v4', auth: ctx.authClient });
 
-      const rangeData = await withRetry(
-        (signal) => sheets.spreadsheets.get({
-          spreadsheetId: a.spreadsheetId,
-          ranges: [a.range],
-          fields: 'sheets(properties(sheetId,title))'
-        }, { signal }),
-        ctx.runtimeConfig,
-        'sheets.spreadsheets.get(sheetLookup)',
-        ctx.log
-      );
-
-      const { sheetName, cellRange: a1Range } = parseA1Range(a.range);
-      const sheet = rangeData.data.sheets?.find(s => s.properties?.title === sheetName);
-      if (!sheet || sheet.properties?.sheetId === undefined || sheet.properties?.sheetId === null) {
-        return errorResponse(`Sheet "${sheetName}" not found`);
-      }
-
-      const gridRange = convertA1ToGridRange(a1Range, sheet.properties.sheetId!);
+      const gridRange = await resolveGridRange(ctx, sheets, a.spreadsheetId, a.range);
+      if (typeof gridRange === 'string') return errorResponse(gridRange);
 
       const border = {
         style: a.style,
@@ -1874,24 +1821,8 @@ export async function handleTool(
 
       const sheets = ctx.google.sheets({ version: 'v4', auth: ctx.authClient });
 
-      const rangeData = await withRetry(
-        (signal) => sheets.spreadsheets.get({
-          spreadsheetId: a.spreadsheetId,
-          ranges: [a.range],
-          fields: 'sheets(properties(sheetId,title))'
-        }, { signal }),
-        ctx.runtimeConfig,
-        'sheets.spreadsheets.get(sheetLookup)',
-        ctx.log
-      );
-
-      const { sheetName, cellRange: a1Range } = parseA1Range(a.range);
-      const sheet = rangeData.data.sheets?.find(s => s.properties?.title === sheetName);
-      if (!sheet || sheet.properties?.sheetId === undefined || sheet.properties?.sheetId === null) {
-        return errorResponse(`Sheet "${sheetName}" not found`);
-      }
-
-      const gridRange = convertA1ToGridRange(a1Range, sheet.properties.sheetId!);
+      const gridRange = await resolveGridRange(ctx, sheets, a.spreadsheetId, a.range);
+      if (typeof gridRange === 'string') return errorResponse(gridRange);
 
       const requests = [{
         mergeCells: {
@@ -1925,24 +1856,8 @@ export async function handleTool(
 
       const sheets = ctx.google.sheets({ version: 'v4', auth: ctx.authClient });
 
-      const rangeData = await withRetry(
-        (signal) => sheets.spreadsheets.get({
-          spreadsheetId: a.spreadsheetId,
-          ranges: [a.range],
-          fields: 'sheets(properties(sheetId,title))'
-        }, { signal }),
-        ctx.runtimeConfig,
-        'sheets.spreadsheets.get(sheetLookup)',
-        ctx.log
-      );
-
-      const { sheetName, cellRange: a1Range } = parseA1Range(a.range);
-      const sheet = rangeData.data.sheets?.find(s => s.properties?.title === sheetName);
-      if (!sheet || sheet.properties?.sheetId === undefined || sheet.properties?.sheetId === null) {
-        return errorResponse(`Sheet "${sheetName}" not found`);
-      }
-
-      const gridRange = convertA1ToGridRange(a1Range, sheet.properties.sheetId!);
+      const gridRange = await resolveGridRange(ctx, sheets, a.spreadsheetId, a.range);
+      if (typeof gridRange === 'string') return errorResponse(gridRange);
 
       // Build condition based on type
       const booleanCondition: any = {};

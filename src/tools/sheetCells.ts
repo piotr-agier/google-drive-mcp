@@ -106,11 +106,9 @@ export interface ParsedRange {
   cellRange: string | null;
 }
 
-/** Splits a range into its sheet-qualifier and bare A1 part. Own parser, not
- *  utils.parseA1Range: that one is wrong for this purpose — it substitutes
- *  the literal string 'Sheet1' where the first sheet of the document is
- *  actually meant, and it doesn't distinguish a whole-sheet reference from a
- *  cell range at all. */
+/** Splits a range into its sheet-qualifier and bare A1 part. A null sheetTitle
+ *  means the document's first sheet, and a null cellRange a whole-sheet
+ *  reference. Both are null when a quote is never closed. */
 export function splitRange(range: string): ParsedRange {
   const trimmed = range.trim();
   if (trimmed.startsWith("'")) {
@@ -118,6 +116,8 @@ export function splitRange(range: string): ParsedRange {
     for (let i = 1; i < trimmed.length; i++) {
       if (trimmed[i] !== "'") { title += trimmed[i]; continue; }
       if (trimmed[i + 1] === "'") { title += "'"; i++; continue; }  // '' is an escaped quote
+      // An apostrophe nobody doubled ('Bob's data'!A1) is part of the name.
+      if (i + 1 < trimmed.length && trimmed[i + 1] !== '!') { title += "'"; continue; }
       const rest = trimmed.slice(i + 1);
       return rest.startsWith('!')
         ? { sheetTitle: title, cellRange: rest.slice(1) || null }
@@ -363,7 +363,7 @@ export function collectSheetMetadata(
   const out: Record<string, Record<string, unknown>> = {};
 
   // The requested windows, per sheet - needed only to filter merges.
-  // convertA1ToGridRange (via utils.parseA1Range) does not understand
+  // convertA1ToGridRange does not understand
   // $-absolute references or lowercase letters, and does not recognise a
   // whole-sheet reference at all, yet Google accepts all three without
   // complaint. So they are normalized here ($ stripped, letters upper-cased),

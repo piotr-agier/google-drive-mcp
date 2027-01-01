@@ -175,8 +175,22 @@ export interface TextMatch {
  * change a string's length ('İ' becomes two units), which would shift every
  * later position. The `u` flag also keeps a lone surrogate in `findText` from
  * matching half of an emoji.
+ *
+ * With `anyLineEnding`, a line break in `findText` matches \n and \r\n alike.
+ * That searches with every CRLF as \n and maps the positions back, instead of
+ * putting \r?\n in the pattern: a pattern that is no longer plain text takes V8
+ * seconds to compile at a few hundred lines, and blocks the server meanwhile.
  */
-export function findTextMatches(text: string, findText: string, matchCase: boolean): TextMatch[] {
+export function findTextMatches(
+  text: string,
+  findText: string,
+  matchCase: boolean,
+  anyLineEnding = false,
+): TextMatch[] {
+  if (anyLineEnding) {
+    const toLf = (s: string): string => s.replace(/\r\n/g, '\n');
+    return restoreCrlfPositions(text, findTextMatches(toLf(text), toLf(findText), matchCase));
+  }
   const pattern = findText.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&');
   const matches: TextMatch[] = [];
   try {
@@ -196,12 +210,45 @@ export function findTextMatches(text: string, findText: string, matchCase: boole
   return matches;
 }
 
-/** Replace the given matches. `replaceText` is literal: `$&` has no meaning. */
-export function replaceTextMatches(text: string, matches: TextMatch[], replaceText: string): string {
+/** Turn matches found in `text` with every CRLF as \n into positions in `text`. */
+function restoreCrlfPositions(text: string, matches: TextMatch[]): TextMatch[] {
+  const crlfs = text.matchAll(/\r\n/g);
+  let next = crlfs.next();
+  let removed = 0;
+  // Positions only grow from call to call, so one pass over the CRLFs is enough.
+  const restore = (position: number): number => {
+    while (!next.done && next.value.index - removed < position) {
+      removed++;
+      next = crlfs.next();
+    }
+    return position + removed;
+  };
+  return matches.map((m) => ({ start: restore(m.start), end: restore(m.end) }));
+}
+
+/**
+ * Replace the given matches. `replaceText` is literal: `$&` has no meaning.
+ *
+ * With `anyLineEnding`, line breaks in `replaceText` are written as the first
+ * one in the match, or as the first one in the file when the match has none. In
+ * a file without line breaks they stay as given.
+ */
+export function replaceTextMatches(
+  text: string,
+  matches: TextMatch[],
+  replaceText: string,
+  anyLineEnding = false,
+): string {
+  const firstLineBreak = (s: string): string | undefined => /\r?\n/.exec(s)?.[0];
+  const fileLineBreak = anyLineEnding ? firstLineBreak(text) : undefined;
   const parts: string[] = [];
   let from = 0;
   for (const m of matches) {
-    parts.push(text.slice(from, m.start), replaceText);
+    const lineBreak = fileLineBreak && (firstLineBreak(text.slice(m.start, m.end)) ?? fileLineBreak);
+    parts.push(
+      text.slice(from, m.start),
+      lineBreak ? replaceText.replace(/\r?\n/g, lineBreak) : replaceText,
+    );
     from = m.end;
   }
   parts.push(text.slice(from));
@@ -235,13 +282,11 @@ export function locateTextMatches(
  */
 export function diagnoseLineEndings(text: string, findText: string, matchCase: boolean): string | null {
   if (!findText.includes('\n')) return null;
-  const lf = findText.replace(/\r\n/g, '\n');
-  const crlf = lf.replace(/\n/g, '\r\n');
-  if (crlf !== findText && findTextMatches(text, crlf, matchCase).length > 0) {
-    return 'the file has Windows (CRLF) line endings there; write each line break in findText, and in replaceText to keep them consistent, as \\r\\n';
-  }
-  if (lf !== findText && findTextMatches(text, lf, matchCase).length > 0) {
-    return 'the file has \\n line endings there, not \\r\\n; write each line break in findText as \\n';
-  }
-  return null;
+  const [match] = findTextMatches(text, findText, matchCase, true);
+  if (!match) return null;
+  const matched = text.slice(match.start, match.end);
+  const hasCrlf = matched.includes('\r\n');
+  const hasLf = /(?<!\r)\n/.test(matched);
+  const found = hasCrlf && hasLf ? 'mixed (CRLF and \\n)' : hasCrlf ? 'Windows (CRLF)' : '\\n';
+  return `the file has ${found} line endings there, unlike findText; set anyLineEnding: true to match either kind, with the line breaks in replaceText written like the first one in the match`;
 }

@@ -354,8 +354,9 @@ per-account limits above do not apply to these ids.
   - `replaceText`: Replacement text
   - `matchCase`: Case-sensitive match (optional, default: false)
   - `dryRun`: Only count matches (exact — body, tables, headers, footers, footnotes), don’t modify the document (optional, default: false)
+  - `anyLineEnding`: Text files only. A line break in `findText`, written as `\n` or `\r\n`, matches both kinds (optional, default: false). Line breaks in `replaceText` are written like the first one in the match, or like the first one in the file when the match has none
   - `expectedCount`: Safety guard — the exact number of occurrences you expect. Counted before writing; a mismatch aborts without modifying the document (optional). On a Google Doc it costs one extra document read per call, and a zero-match result costs one more to diagnose the likeliest cause
-  - On a text file, matching is literal and `findText` may span lines. Line breaks are matched and written as given: a file with Windows line endings needs `\r\n`, and a zero-match reply says so. `dryRun` lists the first 20 matches as code point offsets with line numbers. All replacements go up in one write, and `tabId` is refused
+  - On a text file, matching is literal and `findText` may span lines. Line breaks are matched and written as given unless `anyLineEnding` is set: a file with Windows line endings needs `\r\n` or that argument, and a zero-match reply says so. `dryRun` lists the first 20 matches as code point offsets with line numbers. All replacements go up in one write, and `tabId` is refused
 
 #### Tables and Images
 - **insertTable** - Insert a new table at a given index. Accepts [`ifRevisionId`](#ifrevisionid)

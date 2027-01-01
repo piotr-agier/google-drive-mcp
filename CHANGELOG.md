@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- **drive:** `findAndReplaceInDoc` takes `anyLineEnding: true` on text files, for clients that cannot send `\r`. A line break in `findText` then matches both `\n` and `\r\n`, and line breaks in `replaceText` are written like the first one in the match, or in the file when the match has none. Without it, line breaks still match exactly as given. The reply to a search that failed only on line endings now names the argument ([#247](https://github.com/piotr-agier/google-drive-mcp/issues/247), [#275](https://github.com/piotr-agier/google-drive-mcp/pull/275))
+
 ## [3.1.1](https://github.com/piotr-agier/google-drive-mcp/compare/v3.1.0...v3.1.1) (2027-01-01)
 
 ### Fixed

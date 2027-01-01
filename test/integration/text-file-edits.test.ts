@@ -147,7 +147,7 @@ describe('text-file edits', () => {
       const res = await replace({ findText: 'one\ntwo', replaceText: 'x' });
       assert.equal(res.isError, false);
       assert.match(res.text, /Replaced 0/);
-      assert.match(res.text, /CRLF/);
+      assert.match(res.text, /has Windows \(CRLF\) line endings there.*anyLineEnding: true/);
       assert.equal(uploads(), 0);
       await replace({ findText: 'one\r\ntwo', replaceText: 'x' });
       assert.equal(bytes.toString(), 'x\r\n');
@@ -155,8 +155,70 @@ describe('text-file edits', () => {
 
     it('names LF as the cause when findText has CRLF, and keeps the other hints', async () => {
       setFile('one\ntwo “q”');
-      assert.match((await replace({ findText: 'one\r\ntwo', replaceText: '' })).text, /not \\r\\n/);
+      assert.match((await replace({ findText: 'one\r\ntwo', replaceText: '' })).text, /has \\n line endings there.*anyLineEnding: true/);
       assert.match((await replace({ findText: '"q"', replaceText: '' })).text, /curly quotes/);
+    });
+
+    describe('anyLineEnding', () => {
+      const cases: Array<[string, string, string, string, string]> = [
+        ['\\n in findText matches CRLF, and the replacement keeps CRLF', 'a\r\n😀 one\r\ntwo\r\nb', 'one\ntwo', 'X\nY\nZ', 'a\r\n😀 X\r\nY\r\nZ\r\nb'],
+        ['\\r\\n in findText matches LF, and the replacement keeps LF', 'one\ntwo\n', 'one\r\ntwo', 'X\r\nY', 'X\nY\n'],
+        ['a break at either end of findText takes the whole CRLF', 'a\r\nb\r\nc', '\nb\n', '\n', 'a\r\nc'],
+        ['each match in a mixed file keeps its own kind', 'a\nb\r\na\r\nb\n', 'a\nb', 'x\ny', 'x\ny\r\nx\r\ny\n'],
+        ['one match can span both kinds', 'a\r\nb\nc', 'a\nb\nc', 'x\ny', 'x\r\ny'],
+        ['a match without a break follows the file', 'a\r\nb', 'b', 'x\ny', 'a\r\nx\r\ny'],
+        ['a file without breaks takes replaceText as given', 'ab', 'b', 'x\r\ny\nz', 'ax\r\ny\nz'],
+        ['the rest of both texts stays literal', 'a.b\r\n(c)* a-b\r\n(c)*', 'a.b\n(c)*', "$&\n$'", "$&\r\n$' a-b\r\n(c)*"],
+      ];
+      for (const [title, file, findText, replaceText, expected] of cases) {
+        it(title, async () => {
+          setFile(file);
+          const res = await replace({ findText, replaceText, anyLineEnding: true });
+          assert.equal(res.isError, false);
+          assert.equal(bytes.toString(), expected);
+          assert.equal(uploads(), 1);
+        });
+      }
+
+      it('counts for dryRun and expectedCount, with offsets in the real file', async () => {
+        setFile('😀\r\na\r\nb\na\nb');
+        const args = { findText: 'A\nB', replaceText: 'x', anyLineEnding: true };
+        const dry = await replace({ ...args, dryRun: true });
+        assert.match(dry.text, /found 2 occurrence[^]*\n- offset 3 \(line 2\)\n- offset 8 \(line 4\)\n/);
+        assert.match((await replace({ ...args, expectedCount: 1 })).text, /expectedCount=1 but found 2/);
+        assert.match((await replace({ ...args, matchCase: true })).text, /Replaced 0/);
+        assert.equal(uploads(), 0);
+        await replace({ ...args, expectedCount: 2 });
+        assert.equal(bytes.toString(), '😀\r\nx\nx');
+      });
+
+      it('is off by default: breaks match and are written exactly as given', async () => {
+        setFile('one\r\ntwo');
+        await replace({ findText: '\ntwo', replaceText: '\nX\nY' });
+        assert.equal(bytes.toString(), 'one\r\nX\nY');
+      });
+
+      it('is what the hint for a file with mixed line endings leads to', async () => {
+        setFile('a\r\nb\nc');
+        const res = await replace({ findText: 'a\nb\nc', replaceText: 'x' });
+        assert.match(res.text, /Replaced 0[^]*mixed \(CRLF and \\n\).*anyLineEnding: true/);
+        assert.equal(uploads(), 0);
+      });
+
+      it('is refused on a Google Doc', async () => {
+        ctx.mocks.drive.service.files.get._setImpl(async () => ({ data: { mimeType: 'application/vnd.google-apps.document' } }));
+        const res = await replace({ findText: 'a', replaceText: 'b', anyLineEnding: true });
+        assert.equal(res.isError, true);
+        assert.match(res.text, /anyLineEnding is only supported on text files/);
+        assert.equal(ctx.mocks.docs.tracker.calls.length, 0);
+      });
+
+      it('is advertised as a text-file argument', async () => {
+        const { tools } = await ctx.client.listTools();
+        const props = tools.find((t) => t.name === 'findAndReplaceInDoc')!.inputSchema.properties as any;
+        assert.equal(props.anyLineEnding.type, 'boolean');
+        assert.match(props.anyLineEnding.description, /^Text files only/);
+      });
     });
 
     it('does not upload a replacement that changes nothing', async () => {
@@ -221,6 +283,47 @@ describe('text-file edits', () => {
       assert.equal(res.isError, true);
       assert.match(res.text, /atEnd is only supported on text files/);
       assert.equal(ctx.mocks.docs.tracker.calls.length, 0);
+    });
+  });
+
+  // \r and \n are one code point each, and an emoji is one, so the offsets are
+  // 😀=0 \r=1 \n=2 a=3 b=4 \r=5 \n=6 c=7, length 8.
+  describe('insertText and deleteRange by offset in a CRLF file with emoji', () => {
+    const file = '😀\r\nab\r\nc';
+
+    for (const [where, index, expected] of [
+      ['start', 0, 'é🎉\n😀\r\nab\r\nc'],
+      ['middle', 4, '😀\r\naé🎉\nb\r\nc'],
+      ['end', 8, '😀\r\nab\r\ncé🎉\n'],
+    ] as const) {
+      it(`insertText at the ${where} changes nothing else`, async () => {
+        setFile(file);
+        const res = await call('insertText', { text: 'é🎉\n', index });
+        assert.equal(res.isError, false);
+        assert.match(res.text, new RegExp(`inserted 3 characters at offset ${index} .*\nrevisionId: rev-2$`));
+        assert.equal(bytes.toString(), expected);
+      });
+    }
+
+    for (const [where, startIndex, endIndex, expected] of [
+      ['start', 0, 3, 'ab\r\nc'],
+      ['middle', 3, 7, '😀\r\nc'],
+      ['end', 5, 8, '😀\r\nab'],
+    ] as const) {
+      it(`deleteRange at the ${where} changes nothing else`, async () => {
+        setFile(file);
+        const res = await call('deleteRange', { startIndex, endIndex });
+        assert.equal(res.isError, false);
+        assert.match(res.text, new RegExp(`from offset ${startIndex} to ${endIndex} .*\nrevisionId: rev-2$`));
+        assert.equal(bytes.toString(), expected);
+      });
+    }
+
+    it('both refuse an offset beyond the end and write nothing', async () => {
+      setFile(file);
+      assert.match((await call('insertText', { text: 'x', index: 9 })).text, /index 9 is beyond end of file \(length 8\)/);
+      assert.match((await call('deleteRange', { startIndex: 7, endIndex: 9 })).text, /endIndex 9 is beyond end of file \(length 8\)/);
+      assert.equal(uploads(), 0);
     });
   });
 

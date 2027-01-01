@@ -650,7 +650,7 @@ async function findAndReplaceInTextFile(
   }
   const { text } = loaded;
   const fileName = target.name || 'unknown';
-  const matches = findTextMatches(text, a.findText, a.matchCase);
+  const matches = findTextMatches(text, a.findText, a.matchCase, a.anyLineEnding);
   const zeroMatchHint = (): string => {
     if (matches.length > 0) return '';
     const hint = diagnoseLineEndings(text, a.findText, a.matchCase) ?? diagnoseZeroMatch(text, a.findText, a.matchCase);
@@ -683,7 +683,7 @@ async function findAndReplaceInTextFile(
     };
   }
 
-  const updated = replaceTextMatches(text, matches, a.replaceText);
+  const updated = replaceTextMatches(text, matches, a.replaceText, a.anyLineEnding);
   if (updated === text) {
     return {
       content: [{ type: 'text', text: `Found ${matches.length} occurrence(s) of "${a.findText}" in ${fileName}, already equal to replaceText. Nothing was written.\n${textRevisionLine(target.headRevisionId)}` }],
@@ -2436,6 +2436,7 @@ const FindAndReplaceInDocSchema = z.object({
   findText: z.string().min(1, "findText is required"),
   replaceText: z.string(),
   matchCase: z.boolean().optional().default(false),
+  anyLineEnding: z.boolean().optional().default(false),
   dryRun: z.boolean().optional().default(false),
   tabId: z.string().optional(),
   expectedCount: z.number().int().min(1).optional(),
@@ -2745,7 +2746,7 @@ export const toolDefinitions: ToolDefinition[] = [
   },
   {
     name: "findAndReplaceInDoc",
-    description: "Find and replace text in a Google Doc or a text/* file (e.g. text/plain, text/markdown). In a text file, matching is literal, findText may span lines (write line breaks as the file has them, \\n or \\r\\n), a dry run lists where the matches are as 0-based code point offsets, and all replacements go up in one write. The rest applies to Google Docs. Dry-run mode counts matches exactly across body, tables, headers, footers, and footnotes. On zero matches the response explains the likeliest lookalike cause (non-breaking spaces, curly quotes, HTML entities, case). For multi-tab docs, specify tabId to scope replacements to a single tab. When replaceText contains a newline, the write is always locked to the revision its matches were located in — even without an explicit ifRevisionId — since the compiled batch targets indices from that read; a concurrent edit fails the call instead of landing at the wrong offsets.",
+    description: "Find and replace text in a Google Doc or a text/* file (e.g. text/plain, text/markdown). In a text file, matching is literal, findText may span lines (write line breaks as the file has them, \\n or \\r\\n, or set anyLineEnding), a dry run lists where the matches are as 0-based code point offsets, and all replacements go up in one write. The rest applies to Google Docs. Dry-run mode counts matches exactly across body, tables, headers, footers, and footnotes. On zero matches the response explains the likeliest lookalike cause (non-breaking spaces, curly quotes, HTML entities, case). For multi-tab docs, specify tabId to scope replacements to a single tab. When replaceText contains a newline, the write is always locked to the revision its matches were located in — even without an explicit ifRevisionId — since the compiled batch targets indices from that read; a concurrent edit fails the call instead of landing at the wrong offsets.",
     inputSchema: {
       type: "object",
       properties: {
@@ -2753,6 +2754,7 @@ export const toolDefinitions: ToolDefinition[] = [
         findText: { type: "string", description: "Text to find" },
         replaceText: { type: "string", description: "Replacement text" },
         matchCase: { type: "boolean", description: "Case-sensitive match (default: false)" },
+        anyLineEnding: { type: "boolean", description: "Text files only. A line break in findText, written as \\n or \\r\\n, matches both kinds, and line breaks in replaceText are written the way the file has them (default: false). Use it for a file with Windows (CRLF) line endings when you cannot send \\r." },
         dryRun: { type: "boolean", description: "Only count matches, do not modify the document (default: false). Respects tabId scoping." },
         tabId: { type: "string", description: "Optional. Tab ID to scope replacements to (from listDocumentTabs). If omitted, replaces across all tabs. Not supported on text files." },
         expectedCount: { type: "number", description: "Optional safety guard: the exact number of occurrences you expect to replace. Counted before writing; on a mismatch the call aborts without modifying the document (catches substring collisions and stale assumptions). On a Google Doc it costs one extra document read per call, and a zero-match result costs one more to diagnose the likeliest cause." },
@@ -4259,6 +4261,9 @@ export async function handleTool(toolName: string, args: Record<string, unknown>
         return errorResponse(
           `File "${target.name || 'unknown'}" has MIME type "${mimeType}". findAndReplaceInDoc only supports Google Docs (${GOOGLE_DOC_MIME_TYPE}) and text/* files.`
         );
+      }
+      if (a.anyLineEnding) {
+        return errorResponse('anyLineEnding is only supported on text files — a Google Doc has no \\r\\n line endings');
       }
 
       const docs = ctx.google.docs({ version: 'v1', auth: ctx.authClient });

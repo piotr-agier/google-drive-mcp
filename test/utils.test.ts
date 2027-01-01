@@ -125,8 +125,39 @@ test('convertA1ToGridRange parses full-row range 1:3', () => {
   });
 });
 
+test('convertA1ToGridRange leaves out the end an open-ended range does not give', () => {
+  // Columns A to C, from row 2 down.
+  assert.deepEqual(convertA1ToGridRange('A2:C', 0), {
+    sheetId: 0, startColumnIndex: 0, startRowIndex: 1, endColumnIndex: 3,
+  });
+  // Column A, from row 5 down.
+  assert.deepEqual(convertA1ToGridRange('A5:A', 0), {
+    sheetId: 0, startColumnIndex: 0, startRowIndex: 4, endColumnIndex: 1,
+  });
+  // Rows 8 and 9, from column B to the right.
+  assert.deepEqual(convertA1ToGridRange('B8:9', 0), {
+    sheetId: 0, startColumnIndex: 1, startRowIndex: 7, endRowIndex: 9,
+  });
+});
+
+test('convertA1ToGridRange keeps a lone column or row to that column or row', () => {
+  assert.deepEqual(convertA1ToGridRange('B', 0), { sheetId: 0, startColumnIndex: 1, endColumnIndex: 2 });
+  assert.deepEqual(convertA1ToGridRange('5', 0), { sheetId: 0, startRowIndex: 4, endRowIndex: 5 });
+});
+
+test('convertA1ToGridRange reads lowercase and $ ranges like their plain spelling', () => {
+  const plain = convertA1ToGridRange('B2:D5', 3);
+  for (const spelling of ['b2:d5', '$B$2:$D$5', 'B$2:$d5']) {
+    assert.deepEqual(convertA1ToGridRange(spelling, 3), plain, spelling);
+  }
+  assert.deepEqual(convertA1ToGridRange('$a$2:$c', 3), convertA1ToGridRange('A2:C', 3));
+});
+
 test('convertA1ToGridRange throws on invalid notation', () => {
-  assert.throws(() => convertA1ToGridRange('invalid!', 0), /Invalid A1 notation/);
+  // The last four must not be taken for open-ended ranges.
+  for (const invalid of ['invalid!', 'A1:B2:C3', 'A1:', ':B2', ':', '']) {
+    assert.throws(() => convertA1ToGridRange(invalid, 0), /Invalid A1 notation/, `"${invalid}"`);
+  }
 });
 
 // ---------------------------------------------------------------------------

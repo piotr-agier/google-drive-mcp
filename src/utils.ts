@@ -164,17 +164,20 @@ export interface GridRange {
 
 /**
  * Convert an A1 notation string (e.g. "A1:C5") into a Sheets GridRange object.
- * Supports ranges, single cells, full-row ("1:3"), and full-column ("A:C") notation.
+ * Supports ranges, single cells, full-row ("1:3"), and full-column ("A:C") notation,
+ * in either letter case and with "$" markers. An end that the range leaves open
+ * ("A2:C", "A8:9") is left out, which Google reads as the edge of the sheet.
  */
 export function convertA1ToGridRange(a1Notation: string, sheetId: number): GridRange {
-  const rangeRegex = /^([A-Z]*)([0-9]*)(:([A-Z]*)([0-9]*))?$/;
-  const match = a1Notation.match(rangeRegex);
+  // Each side must name a column or a row: "A1:" is a typo, not an open end.
+  const rangeRegex = /^(?=[A-Z0-9])([A-Z]*)([0-9]*)(:(?=[A-Z0-9])([A-Z]*)([0-9]*))?$/;
+  const match = a1Notation.replace(/\$/g, '').toUpperCase().match(rangeRegex);
 
   if (!match) {
     throw new Error(`Invalid A1 notation: ${a1Notation}`);
   }
 
-  const [, startCol, startRow, , endCol, endRow] = match;
+  const [, startCol, startRow, end, endCol, endRow] = match;
 
   const gridRange: GridRange = { sheetId };
 
@@ -183,13 +186,13 @@ export function convertA1ToGridRange(a1Notation: string, sheetId: number): GridR
 
   if (endCol) {
     gridRange.endColumnIndex = colToIndex(endCol) + 1;
-  } else if (startCol && !endCol) {
+  } else if (startCol && !end) {
     gridRange.endColumnIndex = gridRange.startColumnIndex! + 1;
   }
 
   if (endRow) {
     gridRange.endRowIndex = parseInt(endRow);
-  } else if (startRow && !endRow) {
+  } else if (startRow && !end) {
     gridRange.endRowIndex = gridRange.startRowIndex! + 1;
   }
 

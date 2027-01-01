@@ -189,17 +189,14 @@ export function guardRangesFor(updates: { range: string }[], declared?: string[]
 // "A5:A" are the two forms this guards against directly,
 // "1:3" and "A:C" the ones that were already open before it. This is
 // deliberately its OWN parser rather than utils.convertA1ToGridRange, which
-// does not report an open end at all - it fabricates one, defaulting a
-// missing endRowIndex/endColumnIndex to startIndex+1 as though a lone anchor
-// were a 1-cell range. That is correct for a genuinely bare cell ("A1") but
-// silently wrong for "A1:C" (a real, explicit range whose row end was left
-// open) and "A5:A" (whose row end was left open the same way): both would be
-// treated as a single row, so a guard/pre-image padded to that "rectangle"
-// covers only the first observed row and discards the rest - the exact bug
-// this parser exists to close.
+// answers a different question: it accepts open-ended ranges too, and keeps
+// the anchors in the order they were written. Taking an open end for a
+// bounded one is the exact bug this parser exists to close: a guard/pre-image
+// padded to such a "rectangle" covers only the first observed row and
+// discards the rest.
 //
 // Normalizes first ($ stripped, upper-cased) - the same tolerance
-// collectSheetMetadata already applies before parsing (see sheetCells.ts) -
+// convertA1ToGridRange applies (see utils.ts) -
 // so "a1:c3" and "A$1:C$3" are recognized as the same bounded 3x3 rectangle
 // "A1:C3" is, rather than falling back to the (trimming-dependent) observed
 // extent merely because of spelling. The two anchors are then normalized the
